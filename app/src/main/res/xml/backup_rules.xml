@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="device.xml" />
+    <exclude domain="file" path="temp/" />
+    <exclude domain="database" path="paperx_db-wal" />
+    <exclude domain="database" path="paperx_db-shm" />
+</full-backup-content>

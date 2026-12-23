@@ -1,0 +1,432 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.rounded.AutoAwesomeMotion
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Merge
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.model.PdfDocumentEntity
+import com.example.ui.components.PaperXSearchBar
+import com.example.ui.components.PastelToolCard
+import com.example.ui.components.PdfBadgeIcon
+import com.example.ui.components.QuickToolTile
+import com.example.ui.theme.PaperXRed
+import com.example.ui.theme.PaperXWhite
+import com.example.ui.theme.TileAmberBg
+import com.example.ui.theme.TileAmberBgDark
+import com.example.ui.theme.TileAmberIcon
+import com.example.ui.theme.TileBlueBg
+import com.example.ui.theme.TileBlueBgDark
+import com.example.ui.theme.TileBlueIcon
+import com.example.ui.theme.TileCyanBg
+import com.example.ui.theme.TileCyanBgDark
+import com.example.ui.theme.TileCyanIcon
+import com.example.ui.theme.TileGreenBg
+import com.example.ui.theme.TileGreenBgDark
+import com.example.ui.theme.TileGreenIcon
+import com.example.ui.theme.TileLavenderBg
+import com.example.ui.theme.TileLavenderBgDark
+import com.example.ui.theme.TileLavenderIcon
+import com.example.ui.theme.TileMintBg
+import com.example.ui.theme.TileMintBgDark
+import com.example.ui.theme.TileMintIcon
+import com.example.ui.theme.TileRoseBg
+import com.example.ui.theme.TileRoseBgDark
+import com.example.ui.theme.TileRoseIcon
+import com.example.ui.theme.TileSkyBg
+import com.example.ui.theme.TileSkyBgDark
+import com.example.ui.theme.TileSkyIcon
+import com.example.util.FormatUtils
+
+@Composable
+fun HomeScreen(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    recentDocs: List<PdfDocumentEntity>,
+    allDocs: List<PdfDocumentEntity>,
+    onReadPdf: () -> Unit,
+    onOpenDoc: (PdfDocumentEntity) -> Unit,
+    onMerge: () -> Unit,
+    onSplit: () -> Unit,
+    onCompress: () -> Unit,
+    onImageToPdf: () -> Unit,
+    onScan: () -> Unit,
+    onRotate: () -> Unit,
+    onReorder: () -> Unit,
+    onEditPdf: () -> Unit,
+    onSignPdf: () -> Unit,
+    onProtectPdf: () -> Unit,
+    onDeletePages: () -> Unit,
+    onSeeAllTools: () -> Unit,
+    onOpenMenu: () -> Unit,
+    isDark: Boolean = isSystemInDarkTheme(),
+) {
+    val searchHits = if (searchQuery.isBlank()) emptyList() else allDocs.filter {
+        it.displayName.contains(searchQuery.trim(), ignoreCase = true)
+    }.take(5)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        // Bold crimson header with rounded bottom corners matching PaperX reference
+        Surface(
+            color = PaperXRed,
+            shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 6.dp, bottom = 18.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = onOpenMenu,
+                        modifier = Modifier.testTag("home_menu_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = "Open privacy and quick menu",
+                            tint = PaperXWhite,
+                        )
+                    }
+                    Text(
+                        text = "PaperX",
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = PaperXWhite,
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Surface(
+                        color = PaperXWhite.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Text(
+                            text = "OFFLINE",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = PaperXWhite,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                PaperXSearchBar(
+                    query = searchQuery,
+                    onQueryChange = onSearchQueryChange,
+                    placeholder = "Search PDF files…",
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (searchQuery.isNotBlank()) {
+                item {
+                    Text(
+                        text = if (searchHits.isEmpty()) "No matching PDFs in your library" else "Search Results (${searchHits.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                items(searchHits.size) { idx ->
+                    val doc = searchHits[idx]
+                    HomeDocRow(doc = doc, onClick = { onOpenDoc(doc) })
+                }
+            }
+
+            // 2×4 Core Pastel Tool Grid
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PastelToolCard(
+                        title = "Read\nPDF",
+                        icon = Icons.AutoMirrored.Rounded.MenuBook,
+                        backgroundColor = if (isDark) TileRoseBgDark else TileRoseBg,
+                        iconTint = TileRoseIcon,
+                        onClick = onReadPdf,
+                        tag = "tool_read_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
+                    PastelToolCard(
+                        title = "Merge\nPDF",
+                        icon = Icons.Rounded.Merge,
+                        backgroundColor = if (isDark) TileBlueBgDark else TileBlueBg,
+                        iconTint = TileBlueIcon,
+                        onClick = onMerge,
+                        tag = "tool_merge_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PastelToolCard(
+                        title = "Split\nPDF",
+                        icon = Icons.AutoMirrored.Rounded.CallSplit,
+                        backgroundColor = if (isDark) TileGreenBgDark else TileGreenBg,
+                        iconTint = TileGreenIcon,
+                        onClick = onSplit,
+                        tag = "tool_split_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
+                    PastelToolCard(
+                        title = "Compress\nPDF",
+                        icon = Icons.Rounded.Compress,
+                        backgroundColor = if (isDark) TileAmberBgDark else TileAmberBg,
+                        iconTint = TileAmberIcon,
+                        onClick = onCompress,
+                        tag = "tool_compress_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PastelToolCard(
+                        title = "Image\nto PDF",
+                        icon = Icons.Rounded.Image,
+                        backgroundColor = if (isDark) TileLavenderBgDark else TileLavenderBg,
+                        iconTint = TileLavenderIcon,
+                        onClick = onImageToPdf,
+                        tag = "tool_image_to_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
+                    PastelToolCard(
+                        title = "Scan to\nPDF",
+                        icon = Icons.Rounded.DocumentScanner,
+                        backgroundColor = if (isDark) TileCyanBgDark else TileCyanBg,
+                        iconTint = TileCyanIcon,
+                        onClick = onScan,
+                        tag = "tool_scan_to_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PastelToolCard(
+                        title = "Rotate\nPDF",
+                        icon = Icons.AutoMirrored.Rounded.RotateRight,
+                        backgroundColor = if (isDark) TileSkyBgDark else TileSkyBg,
+                        iconTint = TileSkyIcon,
+                        onClick = onRotate,
+                        tag = "tool_rotate_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
+                    PastelToolCard(
+                        title = "Reorder\nPages",
+                        icon = Icons.Rounded.AutoAwesomeMotion,
+                        backgroundColor = if (isDark) TileMintBgDark else TileMintBg,
+                        iconTint = TileMintIcon,
+                        onClick = onReorder,
+                        tag = "tool_reorder_pages",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Quick Tools Row
+            item {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Quick Tools",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onSeeAllTools)
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .testTag("see_all_tools_btn"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "See All",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = PaperXRed,
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "See all PDF tools",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    QuickToolTile(
+                        title = "Edit\nPDF",
+                        icon = Icons.Rounded.Edit,
+                        iconTint = PaperXRed,
+                        onClick = onEditPdf,
+                        tag = "quick_edit_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
+                    QuickToolTile(
+                        title = "Sign\nPDF",
+                        icon = Icons.Rounded.Draw,
+                        iconTint = TileBlueIcon,
+                        onClick = onSignPdf,
+                        tag = "quick_sign_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
+                    QuickToolTile(
+                        title = "Protect\nPDF",
+                        icon = Icons.Rounded.Lock,
+                        iconTint = TileAmberIcon,
+                        onClick = onProtectPdf,
+                        tag = "quick_protect_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
+                    QuickToolTile(
+                        title = "Delete\nPages",
+                        icon = Icons.Rounded.DeleteOutline,
+                        iconTint = TileRoseIcon,
+                        onClick = onDeletePages,
+                        tag = "quick_delete_pages",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Recent PDFs strip if user has opened/imported any documents
+            if (recentDocs.isNotEmpty() && searchQuery.isBlank()) {
+                item {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.GridView,
+                            contentDescription = null,
+                            tint = PaperXRed,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Recent Files",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                items(minOf(3, recentDocs.size)) { idx ->
+                    val doc = recentDocs[idx]
+                    HomeDocRow(doc = doc, onClick = { onOpenDoc(doc) })
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(12.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun HomeDocRow(doc: PdfDocumentEntity, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PdfBadgeIcon(isLocked = doc.isPasswordProtected, size = 40.dp)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = doc.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${FormatUtils.formatFileSize(doc.sizeBytes)} • ${FormatUtils.formatTimestamp(doc.lastOpenedAt.takeIf { it > 0 } ?: doc.createdAt)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,30 @@
+package com.example.ui.navigation
+
+object PaperXRoutes {
+    const val SPLASH = "splash"
+    const val HOME = "home"
+    const val FILES = "files"
+    const val FAVORITES = "favorites"
+    const val SETTINGS = "settings"
+    const val ALL_TOOLS = "all_tools"
+    const val READER = "reader/{docId}"
+    const val EDITOR = "editor/{docId}"
+    const val SCANNER = "scanner"
+    const val MERGE = "tool_merge"
+    const val SPLIT = "tool_split?docId={docId}"
+    const val COMPRESS = "tool_compress?docId={docId}"
+    const val IMAGE_TO_PDF = "tool_image_to_pdf"
+    const val PAGE_ORGANIZER = "tool_pages/{mode}?docId={docId}"
+    const val PROTECT = "tool_protect?docId={docId}"
+    const val SIGNATURES = "signatures"
+    const val PRIVACY = "privacy"
+    const val LICENSES = "licenses"
+    const val DATA_SAFETY = "data_safety"
+
+    fun reader(docId: Long) = "reader/$docId"
+    fun editor(docId: Long) = "editor/$docId"
+    fun split(docId: Long = -1L) = "tool_split?docId=$docId"
+    fun compress(docId: Long = -1L) = "tool_compress?docId=$docId"
+    fun protect(docId: Long = -1L) = "tool_protect?docId=$docId"
+    fun pageOrganizer(mode: String, docId: Long = -1L) = "tool_pages/$mode?docId=$docId"
+}

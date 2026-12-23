@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PaperX" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/paperx_red</item>
+    </style>
+</resources>

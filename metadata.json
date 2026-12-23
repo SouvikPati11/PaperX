@@ -1,0 +1,6 @@
+{
+  "name": "PaperX",
+  "description": "Offline-first Android PDF reader, scanner, editor, signer, and file manager with zero ads, backend, or tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

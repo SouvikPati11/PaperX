@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">PaperX</string>
+    <string name="tagline">Read • Edit • Manage</string>
+    <string name="sub_tagline">Your All-in-One Offline PDF App</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_favorites">Favorites</string>
+    <string name="nav_settings">Settings</string>
+    <string name="search_hint">Search PDF files…</string>
+    <string name="quick_tools">Quick Tools</string>
+    <string name="see_all">See All</string>
+    <string name="pdf_tools">PDF Tools</string>
+    <string name="my_files">My Files</string>
+    <string name="camera_permission_rationale">PaperX needs camera access only when you scan paper documents into PDF. You can also import photos using the system photo picker without camera access.</string>
+</resources>
