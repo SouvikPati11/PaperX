@@ -19,6 +19,43 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Locate Android project root and verify Gradle wrapper
+        id: project
+        run: |
+          set -euo pipefail
+          if [ -f "settings.gradle.kts" ] || [ -f "settings.gradle" ]; then
+            PROJECT_DIR="."
+          else
+            FOUND="$(find . -maxdepth 4 \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) -not -path './.git/*' | head -n 1 || true)"
+            if [ -z "$FOUND" ]; then
+              echo "::error::Could not locate settings.gradle.kts or settings.gradle in the repository."
+              ls -la
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$FOUND")"
+          fi
+
+          echo "Detected Android project directory: ${PROJECT_DIR}"
+
+          if [ ! -f "${PROJECT_DIR}/gradlew" ]; then
+            echo "::error::Gradle wrapper script '${PROJECT_DIR}/gradlew' is missing from the repository. Commit gradlew, gradlew.bat, gradle/wrapper/gradle-wrapper.jar, and gradle/wrapper/gradle-wrapper.properties."
+            ls -la "${PROJECT_DIR}"
+            exit 1
+          fi
+
+          if [ ! -f "${PROJECT_DIR}/gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "::error::Gradle wrapper JAR '${PROJECT_DIR}/gradle/wrapper/gradle-wrapper.jar' is missing from the repository. Commit gradle/wrapper/gradle-wrapper.jar alongside gradlew."
+            ls -la "${PROJECT_DIR}/gradle/wrapper" 2>/dev/null || true
+            exit 1
+          fi
+
+          if [ ! -f "${PROJECT_DIR}/gradle/wrapper/gradle-wrapper.properties" ]; then
+            echo "::error::Gradle wrapper properties '${PROJECT_DIR}/gradle/wrapper/gradle-wrapper.properties' is missing from the repository."
+            exit 1
+          fi
+
+          echo "dir=${PROJECT_DIR}" >> "$GITHUB_OUTPUT"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -27,9 +64,11 @@ jobs:
           cache: gradle
 
       - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: chmod +x ./gradlew
 
       - name: Generate temporary debug keystore if absent
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
@@ -44,19 +83,22 @@ jobs:
           fi
 
       - name: Run Unit & Robolectric Tests
+        working-directory: ${{ steps.project.outputs.dir }}
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Run Android Lint Check
+        working-directory: ${{ steps.project.outputs.dir }}
         run: ./gradlew :app:lintDebug --stacktrace
 
       - name: Build Debug APK
+        working-directory: ${{ steps.project.outputs.dir }}
         run: ./gradlew :app:assembleDebug --stacktrace
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: PaperX-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
       - name: Prepare Release Signing Keystore from GitHub Secrets
@@ -84,6 +126,7 @@ jobs:
 
       - name: Build Signed Release APK
         if: steps.signing.outputs.has_signing == 'true'
+        working-directory: ${{ steps.project.outputs.dir }}
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -91,6 +134,7 @@ jobs:
 
       - name: Build Signed Release AAB
         if: steps.signing.outputs.has_signing == 'true'
+        working-directory: ${{ steps.project.outputs.dir }}
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -106,6 +150,6 @@ jobs:
         with:
           name: PaperX-release-signed
           path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
+            ${{ steps.project.outputs.dir }}/app/build/outputs/apk/release/*.apk
+            ${{ steps.project.outputs.dir }}/app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
