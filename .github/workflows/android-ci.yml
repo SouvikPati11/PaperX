@@ -217,13 +217,15 @@ jobs:
                 def androidComponents = proj.extensions.findByName("androidComponents")
                 if (androidComponents != null) {
                   androidComponents.finalizeDsl { ext ->
-                    def alias = System.getenv("KEY_ALIAS")
-                    if (alias != null && !alias.trim().isEmpty()) {
-                      def releaseSigning = ext.signingConfigs.findByName("release")
-                      if (releaseSigning != null) {
-                        releaseSigning.keyAlias = alias.trim()
-                        println "Configured release signing keyAlias=${releaseSigning.keyAlias}"
+                    def releaseSigning = ext.signingConfigs.findByName("release")
+                    if (releaseSigning != null) {
+                      def runnerTemp = System.getenv("RUNNER_TEMP")
+                      if (runnerTemp == null || runnerTemp.trim().isEmpty()) {
+                        throw new GradleException("RUNNER_TEMP is not set; cannot locate paperx-release.jks")
                       }
+                      releaseSigning.keyAlias = "paperx"
+                      releaseSigning.storeFile = proj.file(runnerTemp + "/paperx-release.jks")
+                      println "Configured release signing storeFile=${releaseSigning.storeFile.absolutePath}, keyAlias=${releaseSigning.keyAlias}"
                     }
                   }
                 }
