@@ -56,11 +56,11 @@ jobs:
 
           echo "dir=${PROJECT_DIR}" >> "$GITHUB_OUTPUT"
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
           cache: gradle
 
       - name: Grant execute permission for gradlew
@@ -83,8 +83,19 @@ jobs:
           fi
 
       - name: Run Unit & Robolectric Tests
+        id: test
         working-directory: ${{ steps.project.outputs.dir }}
         run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Upload Unit Test Reports on Failure
+        if: failure() && steps.test.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperX-unit-test-reports
+          path: |
+            ${{ steps.project.outputs.dir }}/app/build/reports/tests/testDebugUnitTest/
+            ${{ steps.project.outputs.dir }}/app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
 
       - name: Run Android Lint Check
         working-directory: ${{ steps.project.outputs.dir }}
