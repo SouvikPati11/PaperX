@@ -194,17 +194,46 @@ jobs:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: paperx
         run: |
           set -euo pipefail
           if [ -n "${RELEASE_KEYSTORE_BASE64:-}" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
             umask 077
-            KEYSTORE_FILE="${RUNNER_TEMP}/upload-keystore.jks"
+            KEYSTORE_FILE="${RUNNER_TEMP}/paperx-release.jks"
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
             if [ ! -s "$KEYSTORE_FILE" ]; then
               echo "::error::Decoded release keystore is empty."
               exit 1
             fi
+            if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+              echo "::error::Key alias '${KEY_ALIAS}' was not found in paperx-release.jks (or store password could not open it)."
+              exit 1
+            fi
+            INIT_SCRIPT="${RUNNER_TEMP}/paperx-signing.init.gradle"
+            cat > "$INIT_SCRIPT" <<'EOF'
+          gradle.beforeProject { proj ->
+            if (proj.path == ":app") {
+              proj.plugins.withId("com.android.application") {
+                def androidComponents = proj.extensions.findByName("androidComponents")
+                if (androidComponents != null) {
+                  androidComponents.finalizeDsl { ext ->
+                    def alias = System.getenv("KEY_ALIAS")
+                    if (alias != null && !alias.trim().isEmpty()) {
+                      def releaseSigning = ext.signingConfigs.findByName("release")
+                      if (releaseSigning != null) {
+                        releaseSigning.keyAlias = alias.trim()
+                        println "Configured release signing keyAlias=${releaseSigning.keyAlias}"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          EOF
             echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "SIGNING_INIT_SCRIPT=${INIT_SCRIPT}" >> "$GITHUB_ENV"
             echo "has_signing=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::Release signing secrets are not all configured; skipping signed release builds."
@@ -217,10 +246,12 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: paperx
         run: |
           set -euo pipefail
           ./gradlew ${CI_GRADLE_FLAGS} \
             "${CI_GRADLE_JVMARGS}" \
+            --init-script "${SIGNING_INIT_SCRIPT}" \
             :app:assembleRelease
 
       - name: Build Signed Release AAB
@@ -229,15 +260,17 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: paperx
         run: |
           set -euo pipefail
           ./gradlew ${CI_GRADLE_FLAGS} \
             "${CI_GRADLE_JVMARGS}" \
+            --init-script "${SIGNING_INIT_SCRIPT}" \
             :app:bundleRelease
 
       - name: Clean up temporary keystore
         if: always()
-        run: rm -f "${RUNNER_TEMP}/upload-keystore.jks"
+        run: rm -f "${RUNNER_TEMP}/paperx-release.jks" "${RUNNER_TEMP}/paperx-signing.init.gradle"
 
       - name: Upload Signed Release APK & AAB
         if: steps.signing.outputs.has_signing == 'true'
