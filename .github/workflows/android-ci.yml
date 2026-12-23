@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+env:
+  CI_GRADLE_FLAGS: --no-daemon --no-configuration-cache --console=plain --stacktrace
+  CI_GRADLE_JVMARGS: -Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8
+
 jobs:
   build-and-test:
     name: Build Debug APK, Release APK & Signed AAB
@@ -67,6 +71,50 @@ jobs:
         working-directory: ${{ steps.project.outputs.dir }}
         run: chmod +x ./gradlew
 
+      - name: Print CI environment and Gradle diagnostics
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          set -euo pipefail
+          echo "=== Java ==="
+          echo "JAVA_HOME=${JAVA_HOME:-<unset>}"
+          java -version
+          javac -version
+          echo "=== System Resources ==="
+          nproc || true
+          free -h || true
+          df -h . || true
+          echo "=== Android SDK ==="
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<unset>}"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "$SDK_DIR" ] && [ -d "$SDK_DIR" ]; then
+            ls -1 "$SDK_DIR/platforms" 2>/dev/null || true
+            ls -1 "$SDK_DIR/build-tools" 2>/dev/null || true
+          fi
+          echo "=== Gradle Wrapper ==="
+          ./gradlew --no-daemon --version
+
+      - name: Ensure Android SDK 37 path compatibility
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_DIR/platforms/android-37.0" ] && [ ! -e "$SDK_DIR/platforms/android-37" ]; then
+            ln -s "$SDK_DIR/platforms/android-37.0" "$SDK_DIR/platforms/android-37"
+            echo "Created symlink: android-37 -> android-37.0"
+          fi
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
+            "$(command -v sdkmanager 2>/dev/null || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          fi
+
       - name: Generate temporary debug keystore if absent
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
@@ -85,9 +133,28 @@ jobs:
       - name: Run Unit & Robolectric Tests
         id: test
         working-directory: ${{ steps.project.outputs.dir }}
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: |
+          set -euo pipefail
+          ./gradlew ${CI_GRADLE_FLAGS} \
+            "${CI_GRADLE_JVMARGS}" \
+            :app:testDebugUnitTest
 
-      - name: Upload Unit Test Reports on Failure
+      - name: Print Gradle Daemon & JVM Crash Diagnostics on Failure
+        if: failure()
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          echo "=== Gradle Daemon Logs ==="
+          find "$HOME/.gradle/daemon" -name "*.out.log" -type f 2>/dev/null | sort | while read -r log; do
+            echo "--- $log ---"
+            tail -n 120 "$log" || true
+          done
+          echo "=== JVM Crash Logs (hs_err) ==="
+          find . "$HOME/.gradle" -name "hs_err_pid*.log" -type f 2>/dev/null | while read -r log; do
+            echo "--- $log ---"
+            head -n 80 "$log" || true
+          done
+
+      - name: Upload Unit Test Reports & Daemon Logs on Failure
         if: failure() && steps.test.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
@@ -95,15 +162,24 @@ jobs:
           path: |
             ${{ steps.project.outputs.dir }}/app/build/reports/tests/testDebugUnitTest/
             ${{ steps.project.outputs.dir }}/app/build/test-results/testDebugUnitTest/
+            ~/.gradle/daemon/**/*.out.log
           if-no-files-found: ignore
 
       - name: Run Android Lint Check
         working-directory: ${{ steps.project.outputs.dir }}
-        run: ./gradlew :app:lintDebug --stacktrace
+        run: |
+          set -euo pipefail
+          ./gradlew ${CI_GRADLE_FLAGS} \
+            "${CI_GRADLE_JVMARGS}" \
+            :app:lintDebug
 
       - name: Build Debug APK
         working-directory: ${{ steps.project.outputs.dir }}
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: |
+          set -euo pipefail
+          ./gradlew ${CI_GRADLE_FLAGS} \
+            "${CI_GRADLE_JVMARGS}" \
+            :app:assembleDebug
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -141,7 +217,11 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --stacktrace
+        run: |
+          set -euo pipefail
+          ./gradlew ${CI_GRADLE_FLAGS} \
+            "${CI_GRADLE_JVMARGS}" \
+            :app:assembleRelease
 
       - name: Build Signed Release AAB
         if: steps.signing.outputs.has_signing == 'true'
@@ -149,7 +229,11 @@ jobs:
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:bundleRelease --stacktrace
+        run: |
+          set -euo pipefail
+          ./gradlew ${CI_GRADLE_FLAGS} \
+            "${CI_GRADLE_JVMARGS}" \
+            :app:bundleRelease
 
       - name: Clean up temporary keystore
         if: always()
