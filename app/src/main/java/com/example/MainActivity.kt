@@ -148,7 +148,6 @@ private fun PaperXRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     var showDocPickerSheet by remember { mutableStateOf<((PdfDocumentEntity) -> Unit)?>(null) }
     var exportPendingFile by remember { mutableStateOf<File?>(null) }
-    var showQuickMenuDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
@@ -319,7 +318,6 @@ private fun PaperXRoot(
                                 onProtectPdf = { navController.navigate(PaperXRoutes.protect()) },
                                 onDeletePages = { navController.navigate(PaperXRoutes.pageOrganizer("delete")) },
                                 onSeeAllTools = { navController.navigate(PaperXRoutes.ALL_TOOLS) },
-                                onOpenMenu = { showQuickMenuDialog = true },
                                 isDark = darkTheme,
                             )
                         }
@@ -634,27 +632,4 @@ private fun PaperXRoot(
         )
     }
 
-    if (showQuickMenuDialog) {
-        AlertDialog(
-            onDismissRequest = { showQuickMenuDialog = false },
-            title = { Text("PaperX Offline") },
-            text = {
-                androidx.compose.foundation.layout.Column {
-                    Text("100% private on-device PDF suite. Zero ads, zero backend, zero tracking.")
-                    TextButton(onClick = { showQuickMenuDialog = false; navController.navigate(PaperXRoutes.PRIVACY) }) {
-                        Text("Privacy Policy", color = PaperXRed)
-                    }
-                    TextButton(onClick = { showQuickMenuDialog = false; navController.navigate(PaperXRoutes.DATA_SAFETY) }) {
-                        Text("Data Safety Summary", color = PaperXRed)
-                    }
-                    TextButton(onClick = { showQuickMenuDialog = false; navController.navigate(PaperXRoutes.LICENSES) }) {
-                        Text("Open-Source Licenses", color = PaperXRed)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showQuickMenuDialog = false }) { Text("Close") }
-            },
-        )
-    }
 }

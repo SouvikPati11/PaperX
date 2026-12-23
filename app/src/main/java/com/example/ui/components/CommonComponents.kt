@@ -266,22 +266,26 @@ fun PastelToolCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     height: Dp = 104.dp,
+    iconSize: Dp = 34.dp,
+    verticalPadding: Dp = 12.dp,
+    labelGap: Dp = 8.dp,
+    cornerRadius: Dp = 18.dp,
     tag: String = "tool_card_${title.lowercase().replace(' ', '_')}",
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(cornerRadius),
         color = backgroundColor,
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(cornerRadius))
             .clickable(onClick = onClick)
             .testTag(tag),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 12.dp),
+                .padding(horizontal = 8.dp, vertical = verticalPadding),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -289,14 +293,14 @@ fun PastelToolCard(
                 imageVector = icon,
                 contentDescription = title,
                 tint = iconTint,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(iconSize),
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(labelGap))
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall.copy(
+                style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = FontWeight.SemiBold,
-                    lineHeight = 16.sp,
+                    lineHeight = 14.sp,
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
@@ -314,22 +318,27 @@ fun QuickToolTile(
     iconTint: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    height: Dp = 88.dp,
+    iconSize: Dp = 26.dp,
+    verticalPadding: Dp = 8.dp,
+    labelGap: Dp = 6.dp,
+    cornerRadius: Dp = 16.dp,
     tag: String = "quick_tool_${title.lowercase().replace(' ', '_')}",
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(cornerRadius),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
         modifier = modifier
-            .height(88.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .height(height)
+            .clip(RoundedCornerShape(cornerRadius))
             .clickable(onClick = onClick)
             .testTag(tag),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 8.dp),
+                .padding(horizontal = 4.dp, vertical = verticalPadding),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -337,14 +346,14 @@ fun QuickToolTile(
                 imageVector = icon,
                 contentDescription = title,
                 tint = iconTint,
-                modifier = Modifier.size(26.dp),
+                modifier = Modifier.size(iconSize),
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(labelGap))
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = FontWeight.SemiBold,
-                    lineHeight = 13.sp,
+                    lineHeight = 12.sp,
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,

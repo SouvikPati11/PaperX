@@ -3,6 +3,7 @@ package com.example.pdf
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
@@ -10,6 +11,8 @@ import android.graphics.Paint
 import android.media.ExifInterface
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -67,56 +70,213 @@ object ImageFilterPipeline {
         return cropped
     }
 
-    fun applyFilter(source: Bitmap, filter: ScanFilter, recycleSource: Boolean = false): Bitmap {
-        if (filter == ScanFilter.ORIGINAL) return source
-        val result = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(result)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    /**
+     * Applies perspective rectification using the 4 normalized clockwise corners in [quad].
+     * Falls back gracefully to returning [source] if [quad] represents the full page or is invalid.
+     */
+    fun warpPerspective(
+        source: Bitmap,
+        quad: DocumentQuad,
+        recycleSource: Boolean = false,
+    ): Bitmap {
+        val clamped = quad.clamped()
+        if (clamped.isFullPage || !DocumentEdgeDetector.isValidConvexQuad(clamped)) {
+            return source
+        }
+        val sw = source.width.toFloat()
+        val sh = source.height.toFloat()
 
-        val matrix = when (filter) {
+        val tlx = clamped.topLeft.x * sw
+        val tly = clamped.topLeft.y * sh
+        val trx = clamped.topRight.x * sw
+        val try_ = clamped.topRight.y * sh
+        val brx = clamped.bottomRight.x * sw
+        val bry = clamped.bottomRight.y * sh
+        val blx = clamped.bottomLeft.x * sw
+        val bly = clamped.bottomLeft.y * sh
+
+        val topW = hypot(trx - tlx, try_ - tly)
+        val bottomW = hypot(brx - blx, bry - bly)
+        val leftH = hypot(blx - tlx, bly - tly)
+        val rightH = hypot(brx - trx, bry - try_)
+
+        val dstW = max(topW, bottomW).roundToInt().coerceIn(16, max(source.width, source.height))
+        val dstH = max(leftH, rightH).roundToInt().coerceIn(16, max(source.width, source.height))
+
+        val srcPts = floatArrayOf(tlx, tly, trx, try_, brx, bry, blx, bly)
+        val dstPts = floatArrayOf(0f, 0f, dstW.toFloat(), 0f, dstW.toFloat(), dstH.toFloat(), 0f, dstH.toFloat())
+
+        val matrix = Matrix()
+        val ok = matrix.setPolyToPoly(srcPts, 0, dstPts, 0, 4)
+        if (!ok) return cropBitmap(source, clamped.toBoundingRect(), recycleSource = recycleSource)
+
+        val result = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(source, matrix, paint)
+        if (recycleSource && result !== source) source.recycle()
+        return result
+    }
+
+    /**
+     * Builds a combined ColorMatrix for the requested [filter] plus user [brightness] (-100..100)
+     * and [contrast] (0.5..2.0) adjustments.
+     */
+    fun buildColorMatrix(
+        filter: ScanFilter,
+        brightness: Float = 0f,
+        contrast: Float = 1f,
+    ): ColorMatrix {
+        val base = when (filter) {
             ScanFilter.ORIGINAL -> ColorMatrix()
             ScanFilter.GRAYSCALE -> ColorMatrix().apply { setSaturation(0f) }
-            ScanFilter.ENHANCED -> {
-                // Document whitening + crisp contrast boost
-                val contrast = 1.38f
-                val offset = (-0.5f * contrast + 0.5f) * 255f + 16f
+            ScanFilter.BLACK_AND_WHITE -> {
+                // High-contrast monochrome threshold: crisp black text on pure white paper.
+                val c = 3.8f
+                val offset = (-0.5f * c + 0.5f) * 255f + 28f
+                val gray = ColorMatrix().apply { setSaturation(0f) }
                 ColorMatrix(
                     floatArrayOf(
-                        contrast, 0f, 0f, 0f, offset,
-                        0f, contrast, 0f, 0f, offset,
-                        0f, 0f, contrast, 0f, offset,
+                        c, 0f, 0f, 0f, offset,
+                        0f, c, 0f, 0f, offset,
+                        0f, 0f, c, 0f, offset,
                         0f, 0f, 0f, 1f, 0f,
                     ),
-                )
+                ).also { it.postConcat(gray) }
             }
-            ScanFilter.BLACK_AND_WHITE -> {
-                // High-contrast monochrome document threshold
-                val contrast = 3.2f
-                val offset = (-0.5f * contrast + 0.5f) * 255f + 24f
-                val gray = ColorMatrix().apply { setSaturation(0f) }
-                val bw = ColorMatrix(
+            ScanFilter.ENHANCED -> {
+                // Document whitening + crisp contrast boost with subtle saturation preservation.
+                val c = 1.38f
+                val offset = (-0.5f * c + 0.5f) * 255f + 18f
+                val sat = ColorMatrix().apply { setSaturation(1.08f) }
+                ColorMatrix(
                     floatArrayOf(
-                        contrast, 0f, 0f, 0f, offset,
-                        0f, contrast, 0f, 0f, offset,
-                        0f, 0f, contrast, 0f, offset,
+                        c, 0f, 0f, 0f, offset,
+                        0f, c, 0f, 0f, offset,
+                        0f, 0f, c, 0f, offset,
                         0f, 0f, 0f, 1f, 0f,
                     ),
-                )
-                bw.postConcat(gray)
-                bw
+                ).also { it.postConcat(sat) }
+            }
+            ScanFilter.LIGHT -> {
+                // Brightens dim indoor scans and reduces paper shadows softly.
+                val c = 1.12f
+                val offset = (-0.5f * c + 0.5f) * 255f + 38f
+                val sat = ColorMatrix().apply { setSaturation(0.86f) }
+                ColorMatrix(
+                    floatArrayOf(
+                        c, 0f, 0f, 0f, offset,
+                        0f, c, 0f, 0f, offset,
+                        0f, 0f, c, 0f, offset,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
+                ).also { it.postConcat(sat) }
+            }
+            ScanFilter.MAGIC_COLOR -> {
+                // Vibrant CamScanner-style color clarity: white paper, vivid inks/stamps/logos.
+                val c = 1.52f
+                val offset = (-0.5f * c + 0.5f) * 255f + 24f
+                val sat = ColorMatrix().apply { setSaturation(1.48f) }
+                ColorMatrix(
+                    floatArrayOf(
+                        c, 0f, 0f, 0f, offset,
+                        0f, c, 0f, 0f, offset,
+                        0f, 0f, c, 0f, offset,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
+                ).also { it.postConcat(sat) }
             }
         }
-        paint.colorFilter = ColorMatrixColorFilter(matrix)
+
+        val clampedBrightness = brightness.coerceIn(-100f, 100f)
+        val clampedContrast = contrast.coerceIn(0.5f, 2.0f)
+        val hasAdjustment = abs(clampedBrightness) > 0.5f || abs(clampedContrast - 1f) > 0.01f
+        if (hasAdjustment) {
+            val translate = (-0.5f * clampedContrast + 0.5f) * 255f + (clampedBrightness * 1.6f)
+            val adj = ColorMatrix(
+                floatArrayOf(
+                    clampedContrast, 0f, 0f, 0f, translate,
+                    0f, clampedContrast, 0f, 0f, translate,
+                    0f, 0f, clampedContrast, 0f, translate,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            )
+            adj.postConcat(base)
+            return adj
+        }
+        return base
+    }
+
+    fun applyFilter(
+        source: Bitmap,
+        filter: ScanFilter,
+        brightness: Float = 0f,
+        contrast: Float = 1f,
+        recycleSource: Boolean = false,
+    ): Bitmap {
+        val noChange = filter == ScanFilter.ORIGINAL &&
+            abs(brightness) <= 0.5f &&
+            abs(contrast - 1f) <= 0.01f
+        if (noChange) return source
+
+        val result = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(buildColorMatrix(filter, brightness, contrast))
+        }
         canvas.drawBitmap(source, 0f, 0f, paint)
         if (recycleSource && result !== source) source.recycle()
         return result
     }
 
-    fun renderProcessedPage(page: ScannedPage, maxDimension: Int = 1800): Bitmap? {
+    /**
+     * Renders a small thumbnail showing how [source] looks with [filter] applied.
+     */
+    fun renderFilterThumbnail(source: Bitmap, filter: ScanFilter, maxThumbDim: Int = 112): Bitmap {
+        val largest = max(source.width, source.height).coerceAtLeast(1)
+        val scale = (maxThumbDim.toFloat() / largest.toFloat()).coerceAtMost(1f)
+        val tw = max(1, (source.width * scale).roundToInt())
+        val th = max(1, (source.height * scale).roundToInt())
+        val thumb = Bitmap.createScaledBitmap(source, tw, th, true)
+        return if (filter == ScanFilter.ORIGINAL) {
+            thumb
+        } else {
+            applyFilter(thumb, filter, recycleSource = true)
+        }
+    }
+
+    /**
+     * Renders the cropped/perspective-corrected base bitmap before filter/brightness/contrast.
+     * Useful in the editor so slider drags don't re-decode the JPEG every frame.
+     */
+    fun renderGeometryBase(
+        page: ScannedPage,
+        maxDimension: Int = 1800,
+        applyCrop: Boolean = true,
+    ): Bitmap? {
         val base = decodeSampledBitmap(File(page.originalPath), maxDimension) ?: return null
         val rotated = rotateBitmap(base, page.rotationDegrees, recycleSource = true)
-        val cropped = cropBitmap(rotated, page.cropRect, recycleSource = true)
-        return applyFilter(cropped, page.filter, recycleSource = true)
+        if (!applyCrop) return rotated
+        val quad = page.cropQuad
+        return when {
+            quad != null && !quad.isFullPage && DocumentEdgeDetector.isValidConvexQuad(quad) ->
+                warpPerspective(rotated, quad, recycleSource = true)
+            !page.cropRect.isFullPage ->
+                cropBitmap(rotated, page.cropRect, recycleSource = true)
+            else -> rotated
+        }
+    }
+
+    fun renderProcessedPage(page: ScannedPage, maxDimension: Int = 1800): Bitmap? {
+        val geom = renderGeometryBase(page, maxDimension, applyCrop = true) ?: return null
+        return applyFilter(
+            source = geom,
+            filter = page.filter,
+            brightness = page.brightness,
+            contrast = page.contrast,
+            recycleSource = true,
+        )
     }
 
     fun saveProcessedJpeg(bitmap: Bitmap, destFile: File, quality: Int = 88): File {

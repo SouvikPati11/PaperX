@@ -31,11 +31,10 @@ import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -100,7 +99,6 @@ fun HomeScreen(
     onProtectPdf: () -> Unit,
     onDeletePages: () -> Unit,
     onSeeAllTools: () -> Unit,
-    onOpenMenu: () -> Unit,
     isDark: Boolean = isSystemInDarkTheme(),
 ) {
     val searchHits = if (searchQuery.isBlank()) emptyList() else allDocs.filter {
@@ -123,22 +121,12 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp)
-                    .padding(top = 6.dp, bottom = 18.dp),
+                    .padding(top = 10.dp, bottom = 12.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(
-                        onClick = onOpenMenu,
-                        modifier = Modifier.testTag("home_menu_btn"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Menu,
-                            contentDescription = "Open privacy and quick menu",
-                            tint = PaperXWhite,
-                        )
-                    }
                     Text(
                         text = "PaperX",
                         style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
@@ -157,7 +145,7 @@ fun HomeScreen(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 PaperXSearchBar(
                     query = searchQuery,
                     onQueryChange = onSearchQueryChange,
@@ -168,8 +156,8 @@ fun HomeScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (searchQuery.isNotBlank()) {
                 item {
@@ -185,27 +173,37 @@ fun HomeScreen(
                 }
             }
 
-            // 2×4 Core Pastel Tool Grid
+            // 2×4 Compact Pastel Tool Grid (76dp height = ~27% shorter than original 104dp)
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PastelToolCard(
-                        title = "Read\nPDF",
+                        title = "Read PDF",
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
                         backgroundColor = if (isDark) TileRoseBgDark else TileRoseBg,
                         iconTint = TileRoseIcon,
                         onClick = onReadPdf,
+                        height = 76.dp,
+                        iconSize = 26.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "tool_read_pdf",
                         modifier = Modifier.weight(1f),
                     )
                     PastelToolCard(
-                        title = "Merge\nPDF",
+                        title = "Merge PDF",
                         icon = Icons.Rounded.Merge,
                         backgroundColor = if (isDark) TileBlueBgDark else TileBlueBg,
                         iconTint = TileBlueIcon,
                         onClick = onMerge,
+                        height = 76.dp,
+                        iconSize = 26.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "tool_merge_pdf",
                         modifier = Modifier.weight(1f),
                     )
@@ -214,23 +212,33 @@ fun HomeScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PastelToolCard(
-                        title = "Split\nPDF",
+                        title = "Split PDF",
                         icon = Icons.AutoMirrored.Rounded.CallSplit,
                         backgroundColor = if (isDark) TileGreenBgDark else TileGreenBg,
                         iconTint = TileGreenIcon,
                         onClick = onSplit,
+                        height = 76.dp,
+                        iconSize = 26.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "tool_split_pdf",
                         modifier = Modifier.weight(1f),
                     )
                     PastelToolCard(
-                        title = "Compress\nPDF",
+                        title = "Compress PDF",
                         icon = Icons.Rounded.Compress,
                         backgroundColor = if (isDark) TileAmberBgDark else TileAmberBg,
                         iconTint = TileAmberIcon,
                         onClick = onCompress,
+                        height = 76.dp,
+                        iconSize = 26.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "tool_compress_pdf",
                         modifier = Modifier.weight(1f),
                     )
@@ -239,23 +247,33 @@ fun HomeScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PastelToolCard(
-                        title = "Image\nto PDF",
+                        title = "Image to PDF",
                         icon = Icons.Rounded.Image,
                         backgroundColor = if (isDark) TileLavenderBgDark else TileLavenderBg,
                         iconTint = TileLavenderIcon,
                         onClick = onImageToPdf,
+                        height = 76.dp,
+                        iconSize = 26.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "tool_image_to_pdf",
                         modifier = Modifier.weight(1f),
                     )
                     PastelToolCard(
-                        title = "Scan to\nPDF",
+                        title = "Scan to PDF",
                         icon = Icons.Rounded.DocumentScanner,
                         backgroundColor = if (isDark) TileCyanBgDark else TileCyanBg,
                         iconTint = TileCyanIcon,
                         onClick = onScan,
+                        height = 76.dp,
+                        iconSize = 26.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "tool_scan_to_pdf",
                         modifier = Modifier.weight(1f),
                     )
@@ -264,47 +282,57 @@ fun HomeScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PastelToolCard(
-                        title = "Rotate\nPDF",
+                        title = "Rotate PDF",
                         icon = Icons.AutoMirrored.Rounded.RotateRight,
                         backgroundColor = if (isDark) TileSkyBgDark else TileSkyBg,
                         iconTint = TileSkyIcon,
                         onClick = onRotate,
+                        height = 76.dp,
+                        iconSize = 26.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "tool_rotate_pdf",
                         modifier = Modifier.weight(1f),
                     )
                     PastelToolCard(
-                        title = "Reorder\nPages",
+                        title = "Reorder Pages",
                         icon = Icons.Rounded.AutoAwesomeMotion,
                         backgroundColor = if (isDark) TileMintBgDark else TileMintBg,
                         iconTint = TileMintIcon,
                         onClick = onReorder,
+                        height = 76.dp,
+                        iconSize = 26.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "tool_reorder_pages",
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
 
-            // Quick Tools Row
+            // Compact Quick Tools Row (all 4 fit cleanly above the fold)
             item {
-                Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "Quick Tools",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
                     Row(
                         modifier = Modifier
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onSeeAllTools)
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .padding(horizontal = 8.dp)
                             .testTag("see_all_tools_btn"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -317,21 +345,26 @@ fun HomeScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                             contentDescription = "See all PDF tools",
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = PaperXRed,
                             modifier = Modifier.size(16.dp),
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     QuickToolTile(
                         title = "Edit\nPDF",
                         icon = Icons.Rounded.Edit,
                         iconTint = PaperXRed,
                         onClick = onEditPdf,
+                        height = 68.dp,
+                        iconSize = 22.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "quick_edit_pdf",
                         modifier = Modifier.weight(1f),
                     )
@@ -340,6 +373,11 @@ fun HomeScreen(
                         icon = Icons.Rounded.Draw,
                         iconTint = TileBlueIcon,
                         onClick = onSignPdf,
+                        height = 68.dp,
+                        iconSize = 22.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "quick_sign_pdf",
                         modifier = Modifier.weight(1f),
                     )
@@ -348,6 +386,11 @@ fun HomeScreen(
                         icon = Icons.Rounded.Lock,
                         iconTint = TileAmberIcon,
                         onClick = onProtectPdf,
+                        height = 68.dp,
+                        iconSize = 22.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "quick_protect_pdf",
                         modifier = Modifier.weight(1f),
                     )
@@ -356,6 +399,11 @@ fun HomeScreen(
                         icon = Icons.Rounded.DeleteOutline,
                         iconTint = TileRoseIcon,
                         onClick = onDeletePages,
+                        height = 68.dp,
+                        iconSize = 22.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
                         tag = "quick_delete_pages",
                         modifier = Modifier.weight(1f),
                     )

@@ -20,6 +20,8 @@ enum class ScanFilter(val label: String) {
     BLACK_AND_WHITE("B&W"),
     GRAYSCALE("Grayscale"),
     ENHANCED("Enhanced"),
+    LIGHT("Light"),
+    MAGIC_COLOR("Magic Color"),
 }
 
 /**
@@ -44,6 +46,51 @@ data class NormalizedRect(
 }
 
 data class NormalizedPoint(val x: Float, val y: Float)
+
+/**
+ * Four normalized document corners ordered clockwise: TL, TR, BR, BL.
+ */
+data class DocumentQuad(
+    val topLeft: NormalizedPoint = NormalizedPoint(0f, 0f),
+    val topRight: NormalizedPoint = NormalizedPoint(1f, 0f),
+    val bottomRight: NormalizedPoint = NormalizedPoint(1f, 1f),
+    val bottomLeft: NormalizedPoint = NormalizedPoint(0f, 1f),
+) {
+    fun asList(): List<NormalizedPoint> = listOf(topLeft, topRight, bottomRight, bottomLeft)
+
+    fun clamped(): DocumentQuad = DocumentQuad(
+        topLeft = NormalizedPoint(topLeft.x.coerceIn(0f, 1f), topLeft.y.coerceIn(0f, 1f)),
+        topRight = NormalizedPoint(topRight.x.coerceIn(0f, 1f), topRight.y.coerceIn(0f, 1f)),
+        bottomRight = NormalizedPoint(bottomRight.x.coerceIn(0f, 1f), bottomRight.y.coerceIn(0f, 1f)),
+        bottomLeft = NormalizedPoint(bottomLeft.x.coerceIn(0f, 1f), bottomLeft.y.coerceIn(0f, 1f)),
+    )
+
+    val isFullPage: Boolean
+        get() = topLeft.x <= 0.02f && topLeft.y <= 0.02f &&
+            topRight.x >= 0.98f && topRight.y <= 0.02f &&
+            bottomRight.x >= 0.98f && bottomRight.y >= 0.98f &&
+            bottomLeft.x <= 0.02f && bottomLeft.y >= 0.98f
+
+    fun toBoundingRect(): NormalizedRect {
+        val xs = listOf(topLeft.x, topRight.x, bottomRight.x, bottomLeft.x)
+        val ys = listOf(topLeft.y, topRight.y, bottomRight.y, bottomLeft.y)
+        return NormalizedRect(xs.min(), ys.min(), xs.max(), ys.max()).clamped()
+    }
+
+    companion object {
+        fun fullPage(): DocumentQuad = DocumentQuad()
+
+        fun fromRect(rect: NormalizedRect): DocumentQuad {
+            val r = rect.clamped()
+            return DocumentQuad(
+                topLeft = NormalizedPoint(r.left, r.top),
+                topRight = NormalizedPoint(r.right, r.top),
+                bottomRight = NormalizedPoint(r.right, r.bottom),
+                bottomLeft = NormalizedPoint(r.left, r.bottom),
+            )
+        }
+    }
+}
 
 sealed class EditorAnnotation(open val id: Long, open val pageIndex: Int) {
     data class HighlightRect(
@@ -86,6 +133,11 @@ data class ScannedPage(
     val filter: ScanFilter = ScanFilter.ORIGINAL,
     val rotationDegrees: Int = 0,
     val cropRect: NormalizedRect = NormalizedRect(),
+    val cropQuad: DocumentQuad? = null,
+    /** Brightness offset in [-100f..100f]. */
+    val brightness: Float = 0f,
+    /** Contrast multiplier in [0.5f..2.0f]. */
+    val contrast: Float = 1f,
 )
 
 data class PdfCompressionResult(
