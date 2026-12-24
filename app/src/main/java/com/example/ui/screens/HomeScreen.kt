@@ -446,7 +446,7 @@ fun HomeScreen(
         }
     }
 
-        // Bottom-left floating circular camera button for instant document scanning
+        // Bottom-right floating circular camera button for instant document scanning
         FloatingActionButton(
             onClick = onScan,
             shape = CircleShape,
@@ -457,8 +457,8 @@ fun HomeScreen(
                 pressedElevation = 10.dp,
             ),
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 16.dp, bottom = 16.dp)
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 16.dp)
                 .size(56.dp)
                 .testTag("home_camera_fab"),
         ) {

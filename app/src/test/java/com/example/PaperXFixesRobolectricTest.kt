@@ -17,10 +17,13 @@ import com.example.pdf.NormalizedPoint
 import com.example.pdf.PdfBoxProcessor
 import com.example.pdf.ScanFilter
 import com.example.pdf.ScannedPage
+import com.example.pdf.SharePdfQuality
 import com.example.pdf.WatermarkConfig
 import com.example.pdf.WatermarkFontStyle
 import com.example.pdf.WatermarkPosition
 import com.example.pdf.WatermarkStyle
+import com.example.pdf.EditorAnnotation
+import com.example.util.ShareExportUtils
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -158,11 +161,14 @@ class PaperXFixesRobolectricTest {
         PDDocument.load(outPdf).use { doc ->
             val page = doc.getPage(0)
             val img = page.resources.getXObject(page.resources.xObjectNames.first()) as PDImageXObject
+            // Full embedded image resolution is preserved inside mobile-friendly point page bounds.
             assertEquals(1800, img.width)
             assertEquals(2400, img.height)
-            // Exact match to image dimensions — zero unwanted white bands
-            assertEquals(1800f, page.mediaBox.width, 0.5f)
-            assertEquals(2400f, page.mediaBox.height, 0.5f)
+            // Exact 3:4 aspect ratio scaled to standard ~595x793 pt (no giant 1800pt horizontal overflow).
+            assertEquals(595f, page.mediaBox.width, 1.0f)
+            assertEquals(793.33f, page.mediaBox.height, 1.0f)
+            assertEquals(page.mediaBox.width, page.cropBox.width, 0.5f)
+            assertEquals(page.mediaBox.height, page.cropBox.height, 0.5f)
         }
     }
 
@@ -239,7 +245,8 @@ class PaperXFixesRobolectricTest {
         )
         assertTrue("Tighter spacing must produce more tiles", denseCenters.size > sparseCenters.size)
 
-        // Every font style and style preset must embed cleanly and persist after reload
+        // All 9 watermark styles and font styles must embed cleanly and persist after reload
+        assertEquals(9, WatermarkStyle.entries.size)
         for (style in WatermarkStyle.entries) {
             val out = File(workDir, "wm_${style.name.lowercase()}.pdf")
             val font = WatermarkFontStyle.entries[style.ordinal % WatermarkFontStyle.entries.size]
@@ -251,7 +258,7 @@ class PaperXFixesRobolectricTest {
                     fontSizePt = 36f,
                     opacity = 0.4f,
                     rotationDegrees = if (style == WatermarkStyle.DIAGONAL) 45f else 0f,
-                    position = WatermarkPosition.TOP_RIGHT,
+                    position = WatermarkPosition.CENTER,
                     style = style,
                     fontStyle = font,
                     customXNorm = 0.30f,
@@ -298,6 +305,149 @@ class PaperXFixesRobolectricTest {
             val txt = PDFTextStripper().getText(doc)
             assertTrue(txt.contains("Original page one text."))
             assertTrue(txt.contains("Appended third page."))
+        }
+    }
+
+    @Test
+    fun edgeDetector_independentLineFitResistsOneSideShadowBulge() {
+        val w = 240
+        val h = 320
+        val scene = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(scene)
+        canvas.drawColor(Color.rgb(38, 34, 30))
+        val paperPaint = Paint().apply { color = Color.rgb(248, 248, 246) }
+        // Clean tilted sheet spanning x=[44..198], y=[48..272]
+        val sheet = android.graphics.Path().apply {
+            moveTo(44f, 48f)
+            lineTo(198f, 54f)
+            lineTo(202f, 272f)
+            lineTo(40f, 268f)
+            close()
+        }
+        canvas.drawPath(sheet, paperPaint)
+        // Add a local bright bump/protrusion strictly along the middle of the RIGHT edge
+        // (simulating a curved shadow/object touching only one side).
+        canvas.drawCircle(216f, 160f, 18f, paperPaint)
+
+        val quad = DocumentEdgeDetector.detectDocumentQuad(scene)
+        scene.recycle()
+        assertNotNull("Sheet with one-side bulge must still be detected", quad)
+        val q = quad!!
+        assertTrue(DocumentEdgeDetector.isValidConvexQuad(q))
+        // Left, top, and bottom edges must stay accurate and unaffected by the right-side bump.
+        assertEquals(44f / 239f, q.topLeft.x, 0.045f)
+        assertEquals(48f / 319f, q.topLeft.y, 0.045f)
+        assertEquals(40f / 239f, q.bottomLeft.x, 0.045f)
+        assertEquals(268f / 319f, q.bottomLeft.y, 0.045f)
+        // Right edge line fit must also reject the small bump and stay near x≈198..202.
+        assertEquals(198f / 239f, q.topRight.x, 0.055f)
+        assertEquals(202f / 239f, q.bottomRight.x, 0.055f)
+    }
+
+    @Test
+    fun sharePdfQuality_generatesDistinctOptimizedCopiesWithoutModifyingOriginal() = runTest {
+        // Create a realistic high-resolution textured document photo (so JPEG tiers diverge clearly).
+        val w = 2000
+        val h = 2600
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.rgb(248, 246, 242))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 30, 35); textSize = 36f }
+        for (row in 0 until 42) {
+            paint.color = Color.rgb((row * 17) % 120, (row * 29) % 120, (row * 43) % 120)
+            canvas.drawText("PaperX Line $row: High density readable document text sample 1234567890", 60f, 80f + row * 58f, paint)
+        }
+        val rawPhoto = File(workDir, "rich_doc.jpg")
+        FileOutputStream(rawPhoto).use { bmp.compress(Bitmap.CompressFormat.JPEG, 96, it) }
+        bmp.recycle()
+
+        val origPdf = File(workDir, "original_saved.pdf")
+        PdfBoxProcessor.imagesToPdf(
+            imageFiles = listOf(rawPhoto),
+            pageSize = PdfPageSize.FIT,
+            output = origPdf,
+            applyQuality = 95,
+            maxDimension = 3200,
+        ).getOrThrow()
+        val origBytesBefore = origPdf.readBytes()
+
+        val highOut = ShareExportUtils.createTempShareFile(context, "Report.pdf", "high")
+        val medOut = ShareExportUtils.createTempShareFile(context, "Report.pdf", "medium")
+        val lowOut = ShareExportUtils.createTempShareFile(context, "Report.pdf", "low")
+
+        PdfBoxProcessor.exportPdfForSharing(origPdf, SharePdfQuality.HIGH, highOut).getOrThrow()
+        PdfBoxProcessor.exportPdfForSharing(origPdf, SharePdfQuality.MEDIUM, medOut).getOrThrow()
+        PdfBoxProcessor.exportPdfForSharing(origPdf, SharePdfQuality.LOW, lowOut).getOrThrow()
+
+        println("PAPERX_SIZE_REPORT orig=${origPdf.length()} high=${highOut.length()} med=${medOut.length()} low=${lowOut.length()}")
+
+        // Original PDF must remain byte-for-byte untouched.
+        assertTrue(origBytesBefore.contentEquals(origPdf.readBytes()))
+        // Tiers must strictly decrease in size (or Low < Medium < High).
+        assertTrue("Expected MEDIUM (${medOut.length()}) < HIGH (${highOut.length()})", medOut.length() < highOut.length())
+        assertTrue("Expected LOW (${lowOut.length()}) < MEDIUM (${medOut.length()})", lowOut.length() < medOut.length())
+
+        // Every shared copy must resolve cleanly via FileProvider content:// URI.
+        val shareUri = ShareExportUtils.getShareUri(context, medOut)
+        assertEquals("content", shareUri.scheme)
+        assertTrue(shareUri.toString().contains("fileprovider"))
+
+        // Verify FIT page dimensions stay mobile-friendly (no horizontal overflow).
+        PDDocument.load(medOut).use { doc ->
+            val page = doc.getPage(0)
+            assertTrue("Expected width <= 600pt for portrait mobile fit, got ${page.mediaBox.width}", page.mediaBox.width <= 600f)
+            assertEquals(page.mediaBox.width, page.cropBox.width, 0.5f)
+        }
+    }
+
+    @Test
+    fun editPdf_savesAnnotationsAndWatermarksTogetherWithoutRasterizing() = runTest {
+        val src = File(workDir, "edit_wm_src.pdf")
+        PdfBoxProcessor.createTextPdf(
+            src,
+            listOf(
+                "Invoice" to "Original vector invoice line 1.",
+                "Terms" to "Original vector terms line 2.",
+            ),
+        )
+        val out = File(workDir, "edit_wm_out.pdf")
+        val annotations = listOf(
+            EditorAnnotation.TextNote(
+                id = 1L,
+                pageIndex = 0,
+                xNorm = 0.2f,
+                yNorm = 0.2f,
+                text = "VerifiedNote",
+                colorArgb = Color.rgb(214, 10, 10),
+            ),
+        )
+        val watermarks = listOf(
+            WatermarkConfig(
+                text = "PAID_STAMP",
+                colorArgb = Color.rgb(21, 128, 61),
+                fontSizePt = 40f,
+                opacity = 0.45f,
+                rotationDegrees = 35f,
+                style = WatermarkStyle.DIAGONAL,
+                targetPages = setOf(0),
+            ),
+        )
+        val res = PdfBoxProcessor.applyAnnotationsAndSave(src, annotations, out, watermarks = watermarks)
+        assertTrue(res.isSuccess)
+
+        PDDocument.load(out).use { doc ->
+            assertEquals(2, doc.numberOfPages)
+            val stripper = PDFTextStripper().apply { sortByPosition = false }
+            stripper.startPage = 1; stripper.endPage = 1
+            val p1 = stripper.getText(doc).replace(Regex("\\s+"), "")
+            assertTrue("Original vector text preserved", p1.contains("Originalvectorinvoiceline1."))
+            assertTrue("Annotation text embedded", p1.contains("VerifiedNote"))
+            assertTrue("Watermark embedded on page 1", p1.contains("PAID_STAMP"))
+
+            stripper.startPage = 2; stripper.endPage = 2
+            val p2 = stripper.getText(doc).replace(Regex("\\s+"), "")
+            assertTrue("Page 2 original vector text preserved", p2.contains("Originalvectortermsline2."))
+            assertTrue("Page 2 must not get page-1 watermark", !p2.contains("PAID_STAMP"))
         }
     }
 }

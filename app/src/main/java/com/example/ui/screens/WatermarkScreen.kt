@@ -84,6 +84,9 @@ import com.example.pdf.WatermarkStyle
 import com.example.ui.OperationFeedback
 import com.example.ui.components.PaperXTopBar
 import com.example.ui.components.PdfBadgeIcon
+import com.example.ui.components.defaultRotationForWatermarkStyle
+import com.example.ui.components.positionForWatermarkStyle
+import com.example.ui.components.watermarkPreviewFontStyle
 import com.example.ui.theme.PaperXRed
 import com.example.ui.theme.PaperXWhite
 import com.example.util.FormatUtils
@@ -128,7 +131,6 @@ fun WatermarkScreen(
     }
     var selectedColor by remember { mutableStateOf(colorSwatches[0].second) }
     var selectedStyle by remember { mutableStateOf(WatermarkStyle.DIAGONAL) }
-    var cornerPosition by remember { mutableStateOf(WatermarkPosition.BOTTOM_RIGHT) }
     var selectedFont by remember { mutableStateOf(WatermarkFontStyle.HELVETICA_BOLD) }
     var fontSizePt by remember { mutableFloatStateOf(42f) }
     var opacity by remember { mutableFloatStateOf(0.32f) }
@@ -161,7 +163,7 @@ fun WatermarkScreen(
     }
 
     val liveConfig = remember(
-        text, selectedColor, selectedStyle, cornerPosition, selectedFont,
+        text, selectedColor, selectedStyle, selectedFont,
         fontSizePt, opacity, rotationDeg, tileSpacing, customX, customY,
     ) {
         WatermarkConfig(
@@ -170,7 +172,7 @@ fun WatermarkScreen(
             fontSizePt = fontSizePt,
             opacity = opacity,
             rotationDegrees = rotationDeg,
-            position = if (selectedStyle == WatermarkStyle.CORNER) cornerPosition else WatermarkPosition.CENTER,
+            position = positionForWatermarkStyle(selectedStyle),
             style = selectedStyle,
             fontStyle = selectedFont,
             customXNorm = customX,
@@ -308,7 +310,7 @@ fun WatermarkScreen(
                                 }
 
                                 if (text.isNotBlank()) {
-                                    val (family, weight, fStyle) = previewFontStyle(selectedFont)
+                                    val (family, weight, fStyle) = watermarkPreviewFontStyle(selectedFont)
                                     previewCenters.forEach { (vx, vy) ->
                                         var labelSize by remember { mutableStateOf(IntSize.Zero) }
                                         Text(
@@ -356,7 +358,7 @@ fun WatermarkScreen(
                     )
                 }
 
-                // 6 Watermark Styles
+                // 9 Watermark Styles
                 item {
                     Text("Style", style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(6.dp))
@@ -369,40 +371,9 @@ fun WatermarkScreen(
                                 tag = "watermark_style_${st.name.lowercase()}",
                                 onClick = {
                                     selectedStyle = st
-                                    when (st) {
-                                        WatermarkStyle.SIMPLE_TEXT -> rotationDeg = 0f
-                                        WatermarkStyle.DIAGONAL -> rotationDeg = 45f
-                                        WatermarkStyle.TILED -> rotationDeg = 35f
-                                        WatermarkStyle.CENTER -> rotationDeg = 0f
-                                        WatermarkStyle.CORNER -> rotationDeg = 0f
-                                        WatermarkStyle.CUSTOM -> Unit
-                                    }
+                                    rotationDeg = defaultRotationForWatermarkStyle(st, rotationDeg)
                                 },
                             )
-                        }
-                    }
-                }
-
-                // Corner selector when Style == CORNER
-                if (selectedStyle == WatermarkStyle.CORNER) {
-                    item {
-                        Text("Corner Position", style = MaterialTheme.typography.titleSmall)
-                        Spacer(Modifier.height(6.dp))
-                        val corners = listOf(
-                            WatermarkPosition.TOP_LEFT,
-                            WatermarkPosition.TOP_RIGHT,
-                            WatermarkPosition.BOTTOM_LEFT,
-                            WatermarkPosition.BOTTOM_RIGHT,
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(corners) { cp ->
-                                WatermarkChip(
-                                    label = cp.label,
-                                    active = cornerPosition == cp,
-                                    tag = "watermark_pos_${cp.name.lowercase()}",
-                                    onClick = { cornerPosition = cp },
-                                )
-                            }
                         }
                     }
                 }
@@ -547,15 +518,6 @@ fun WatermarkScreen(
             }
         }
     }
-}
-
-private fun previewFontStyle(font: WatermarkFontStyle): Triple<FontFamily, FontWeight, FontStyle> = when (font) {
-    WatermarkFontStyle.HELVETICA -> Triple(FontFamily.SansSerif, FontWeight.Normal, FontStyle.Normal)
-    WatermarkFontStyle.HELVETICA_BOLD -> Triple(FontFamily.SansSerif, FontWeight.Bold, FontStyle.Normal)
-    WatermarkFontStyle.HELVETICA_OBLIQUE -> Triple(FontFamily.SansSerif, FontWeight.Normal, FontStyle.Italic)
-    WatermarkFontStyle.TIMES_ROMAN -> Triple(FontFamily.Serif, FontWeight.Normal, FontStyle.Normal)
-    WatermarkFontStyle.TIMES_BOLD -> Triple(FontFamily.Serif, FontWeight.Bold, FontStyle.Normal)
-    WatermarkFontStyle.COURIER_BOLD -> Triple(FontFamily.Monospace, FontWeight.Bold, FontStyle.Normal)
 }
 
 @Composable

@@ -25,10 +25,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.BrandingWatermark
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.BrandingWatermark
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LightMode
@@ -85,6 +85,7 @@ import com.example.pdf.PdfBoxProcessor
 import com.example.pdf.PdfSearchHit
 import com.example.ui.components.PaperXTopBar
 import com.example.ui.components.PasswordPromptDialog
+import com.example.ui.components.ShareQualityDialog
 import com.example.ui.theme.PaperXRed
 import com.example.ui.theme.PaperXWhite
 import com.example.util.ShareExportUtils
@@ -130,6 +131,7 @@ fun PdfReaderScreen(
     var showSearchSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showJumpDialog by remember { mutableStateOf(false) }
+    var showShareQualityDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<PdfSearchHit>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
@@ -263,7 +265,7 @@ fun PdfReaderScreen(
                         )
                         DropdownMenuItem(
                             text = { Text("Add Watermark") },
-                            leadingIcon = { Icon(Icons.Rounded.BrandingWatermark, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.BrandingWatermark, contentDescription = null) },
                             onClick = { showMoreMenu = false; doc?.let { onWatermark(it.id) } },
                         )
                         DropdownMenuItem(
@@ -438,9 +440,7 @@ fun PdfReaderScreen(
                     icon = Icons.Rounded.Share,
                     label = "Share",
                     onClick = {
-                        doc?.let {
-                            ShareExportUtils.sharePdf(context, File(it.filePath), it.displayName)
-                        }
+                        if (doc != null) showShareQualityDialog = true
                     },
                 )
                 ReaderToolbarButton(
@@ -636,6 +636,20 @@ fun PdfReaderScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showShareQualityDialog) {
+        val currentDoc = doc
+        val targetFile = activeFile ?: currentDoc?.let { File(it.filePath) }
+        if (currentDoc != null && targetFile != null && targetFile.exists()) {
+            ShareQualityDialog(
+                sourceFile = targetFile,
+                displayName = currentDoc.displayName,
+                isPasswordProtected = currentDoc.isPasswordProtected && unlockedPassword == null,
+                password = null, // activeFile is already decrypted when unlocked
+                onDismiss = { showShareQualityDialog = false },
+            )
         }
     }
 }

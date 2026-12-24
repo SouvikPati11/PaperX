@@ -99,18 +99,32 @@ enum class ExportQuality(
     val losslessBw: Boolean,
     val description: String,
 ) {
-    HIGH_QUALITY("High Quality", 4800, 97, true, "Sharpest text & full native detail (recommended)"),
-    STANDARD("Standard", 2800, 92, false, "Great clarity with moderate size"),
-    COMPACT("Smaller File", 1800, 76, false, "Compact file for quick sharing"),
+    HIGH_QUALITY("High Quality", 3200, 90, true, "Sharp text & balanced size (recommended)"),
+    STANDARD("Standard", 2000, 78, false, "Great clarity with smaller file size"),
+    COMPACT("Smaller File", 1400, 56, false, "Compact file for quick sharing"),
+}
+
+enum class SharePdfQuality(
+    val label: String,
+    val maxDimension: Int,
+    val jpegQuality: Int,
+    val description: String,
+) {
+    HIGH("High Quality", 3000, 90, "Crisp text & full detail for printing or archiving"),
+    MEDIUM("Medium Quality", 1800, 72, "Balanced clarity and smaller size for sharing"),
+    LOW("Low Quality", 1150, 48, "Compact file size with readable text"),
 }
 
 enum class WatermarkStyle(val label: String) {
     SIMPLE_TEXT("Simple Text"),
+    CENTERED("Centered"),
     DIAGONAL("Diagonal"),
-    TILED("Tiled"),
-    CENTER("Center"),
-    CORNER("Corner"),
-    CUSTOM("Custom"),
+    TILED("Repeated/Tiled"),
+    TOP_LEFT("Top-left"),
+    TOP_RIGHT("Top-right"),
+    BOTTOM_LEFT("Bottom-left"),
+    BOTTOM_RIGHT("Bottom-right"),
+    CUSTOM("Custom Position"),
 }
 
 enum class WatermarkFontStyle(val label: String) {
@@ -151,8 +165,11 @@ data class WatermarkConfig(
     val effectiveStyle: WatermarkStyle
         get() = style ?: when (position) {
             WatermarkPosition.TILED -> WatermarkStyle.TILED
-            WatermarkPosition.CENTER -> WatermarkStyle.CENTER
-            else -> WatermarkStyle.CORNER
+            WatermarkPosition.TOP_LEFT -> WatermarkStyle.TOP_LEFT
+            WatermarkPosition.TOP_RIGHT -> WatermarkStyle.TOP_RIGHT
+            WatermarkPosition.BOTTOM_LEFT -> WatermarkStyle.BOTTOM_LEFT
+            WatermarkPosition.BOTTOM_RIGHT -> WatermarkStyle.BOTTOM_RIGHT
+            WatermarkPosition.CENTER -> WatermarkStyle.CENTERED
         }
 }
 
@@ -237,6 +254,7 @@ enum class EditorTool(val label: String) {
     TEXT("Text"),
     DRAW("Draw"),
     SIGNATURE("Signature"),
+    WATERMARK("Watermark"),
     ERASER("Erase"),
 }
 

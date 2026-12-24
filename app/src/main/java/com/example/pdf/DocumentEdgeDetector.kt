@@ -227,6 +227,10 @@ object DocumentEdgeDetector {
 
     private data class ComponentQuad(val quad: DocumentQuad, val componentAreaFraction: Float)
 
+    private data class Line2D(val nx: Float, val ny: Float, val c: Float) {
+        fun distanceTo(x: Float, y: Float): Float = abs(nx * x + ny * y - c)
+    }
+
     private fun extractBestComponentQuad(mask: BooleanArray, width: Int, height: Int): ComponentQuad? {
         val total = width * height
         val visited = BooleanArray(total)
@@ -253,12 +257,23 @@ object DocumentEdgeDetector {
             var brx = 0; var bry = 0
             var blx = 0; var bly = 0
             var borderHits = 0
+            val boundaryX = ArrayList<Float>(512)
+            val boundaryY = ArrayList<Float>(512)
 
             while (head < tail) {
                 val idx = queue[head++]
                 val x = idx % width
                 val y = idx / width
-                if (x == 0 || y == 0 || x == width - 1 || y == height - 1) borderHits++
+                val onFrameBorder = x == 0 || y == 0 || x == width - 1 || y == height - 1
+                if (onFrameBorder) borderHits++
+
+                val isBoundary = onFrameBorder ||
+                    !mask[idx - 1] || !mask[idx + 1] ||
+                    !mask[idx - width] || !mask[idx + width]
+                if (isBoundary) {
+                    boundaryX.add(x.toFloat())
+                    boundaryY.add(y.toFloat())
+                }
 
                 val sum = x + y
                 val diff = x - y
@@ -288,7 +303,7 @@ object DocumentEdgeDetector {
             val areaFrac = tail.toFloat() / total.toFloat()
             if (areaFrac < MIN_AREA_FRACTION * 0.72f) continue
 
-            val quad = orderCorners(
+            val seedQuad = orderCorners(
                 listOf(
                     NormalizedPoint(tlx / maxX, tly / maxY),
                     NormalizedPoint(trx / maxX, try_ / maxY),
@@ -296,6 +311,14 @@ object DocumentEdgeDetector {
                     NormalizedPoint(blx / maxX, bly / maxY),
                 ),
             )
+            val quad = refineQuadByIndependentLineFitting(
+                seed = seedQuad,
+                boundaryX = boundaryX,
+                boundaryY = boundaryY,
+                maxX = maxX,
+                maxY = maxY,
+            ) ?: seedQuad
+
             if (!isValidConvexQuad(quad)) continue
 
             val quadArea = abs(polygonArea(quad.asList())).coerceAtLeast(0.001f)
@@ -315,6 +338,184 @@ object DocumentEdgeDetector {
             }
         }
         return bestResult
+    }
+
+    /**
+     * Fits 4 independent straight lines (top, right, bottom, left) to the component's
+     * outer boundary pixels using deterministic trimmed RANSAC + orthogonal least squares,
+     * then intersects adjacent lines for crisp, independent TL/TR/BR/BL corners.
+     *
+     * Because each edge is fitted robustly on its own boundary segment (rejecting up to ~35%
+     * outlier pixels), a curved bulge, finger, or shadow protrusion along one edge cannot
+     * bend or pull the other 3 edges or unrelated corners.
+     */
+    private fun refineQuadByIndependentLineFitting(
+        seed: DocumentQuad,
+        boundaryX: ArrayList<Float>,
+        boundaryY: ArrayList<Float>,
+        maxX: Float,
+        maxY: Float,
+    ): DocumentQuad? {
+        if (boundaryX.size < 40) return null
+        val pts = seed.asList().map { it.x * maxX to it.y * maxY }
+        val inlierTol = max(2.2f, max(maxX, maxY) * 0.014f)
+        val bandTol = max(10f, max(maxX, maxY) * 0.09f)
+
+        val sideBuckets = Array(4) { ArrayList<Int>(boundaryX.size / 4 + 8) }
+        for (i in boundaryX.indices) {
+            val px = boundaryX[i]
+            val py = boundaryY[i]
+            var bestSide = -1
+            var bestDist = bandTol
+            for (s in 0..3) {
+                val (ax, ay) = pts[s]
+                val (bx, by) = pts[(s + 1) % 4]
+                val abx = bx - ax
+                val aby = by - ay
+                val lenSq = abx * abx + aby * aby
+                if (lenSq < 16f) continue
+                val t = ((px - ax) * abx + (py - ay) * aby) / lenSq
+                // Skip corner transition zones so rounded corners/bulges don't skew side fits.
+                if (t < 0.12f || t > 0.88f) continue
+                val projX = ax + t * abx
+                val projY = ay + t * aby
+                val d = hypot(px - projX, py - projY)
+                if (d < bestDist) {
+                    bestDist = d
+                    bestSide = s
+                }
+            }
+            if (bestSide >= 0) sideBuckets[bestSide].add(i)
+        }
+
+        val lines = arrayOfNulls<Line2D>(4)
+        for (s in 0..3) {
+            val bucket = sideBuckets[s]
+            if (bucket.size < 8) return null
+            val fitted = fitRobustLine(boundaryX, boundaryY, bucket, inlierTol) ?: return null
+            lines[s] = fitted
+        }
+
+        val top = lines[0]!!
+        val right = lines[1]!!
+        val bottom = lines[2]!!
+        val left = lines[3]!!
+
+        val tl = intersectLines(left, top) ?: return null
+        val tr = intersectLines(top, right) ?: return null
+        val br = intersectLines(right, bottom) ?: return null
+        val bl = intersectLines(bottom, left) ?: return null
+
+        val rawCorners = listOf(tl, tr, br, bl)
+        // Reject wildly extrapolated intersections (e.g., nearly parallel edge fit).
+        for ((cx, cy) in rawCorners) {
+            val nx = cx / maxX
+            val ny = cy / maxY
+            if (nx !in -0.06f..1.06f || ny !in -0.06f..1.06f) return null
+        }
+        val refined = orderCorners(
+            rawCorners.map { (cx, cy) -> NormalizedPoint(cx / maxX, cy / maxY) },
+        )
+        return if (isValidConvexQuad(refined)) refined else null
+    }
+
+    /**
+     * Deterministic pair-consensus (RANSAC-style) + orthogonal least-squares line refit.
+     * Avoids any randomness so live preview corners stay stable frame-to-frame.
+     */
+    private fun fitRobustLine(
+        xs: ArrayList<Float>,
+        ys: ArrayList<Float>,
+        indices: ArrayList<Int>,
+        inlierTol: Float,
+    ): Line2D? {
+        val n = indices.size
+        if (n < 4) return null
+
+        // Sample up to 16 evenly spaced anchor points across the segment (~120 candidate pairs).
+        val sampleCount = min(n, 16)
+        val step = n.toFloat() / sampleCount.toFloat()
+        var bestLine: Line2D? = null
+        var bestInliers = 0
+        var bestErrorSum = Float.MAX_VALUE
+
+        for (i in 0 until sampleCount) {
+            val idxA = indices[(i * step).toInt().coerceIn(0, n - 1)]
+            val ax = xs[idxA]
+            val ay = ys[idxA]
+            for (j in i + 1 until sampleCount) {
+                val idxB = indices[(j * step).toInt().coerceIn(0, n - 1)]
+                val bx = xs[idxB]
+                val by = ys[idxB]
+                val dx = bx - ax
+                val dy = by - ay
+                val len = hypot(dx, dy)
+                if (len < 6f) continue
+                val nx = -dy / len
+                val ny = dx / len
+                val c = nx * ax + ny * ay
+
+                var inliers = 0
+                var errSum = 0f
+                for (k in indices) {
+                    val d = abs(nx * xs[k] + ny * ys[k] - c)
+                    if (d <= inlierTol) {
+                        inliers++
+                        errSum += d
+                    }
+                }
+                if (inliers > bestInliers || (inliers == bestInliers && errSum < bestErrorSum)) {
+                    bestInliers = inliers
+                    bestErrorSum = errSum
+                    bestLine = Line2D(nx, ny, c)
+                }
+            }
+        }
+
+        val initial = bestLine ?: return null
+        if (bestInliers < max(4, (n * 0.45f).toInt())) return null
+
+        // Orthogonal least-squares (2D PCA) refit strictly on consensus inliers.
+        var meanX = 0.0
+        var meanY = 0.0
+        var count = 0
+        for (k in indices) {
+            if (initial.distanceTo(xs[k], ys[k]) <= inlierTol) {
+                meanX += xs[k]
+                meanY += ys[k]
+                count++
+            }
+        }
+        if (count < 4) return initial
+        meanX /= count
+        meanY /= count
+
+        var sxx = 0.0
+        var syy = 0.0
+        var sxy = 0.0
+        for (k in indices) {
+            if (initial.distanceTo(xs[k], ys[k]) <= inlierTol) {
+                val dx = xs[k] - meanX
+                val dy = ys[k] - meanY
+                sxx += dx * dx
+                syy += dy * dy
+                sxy += dx * dy
+            }
+        }
+        val theta = 0.5 * kotlin.math.atan2(2.0 * sxy, sxx - syy)
+        // Tangent is (cos(theta), sin(theta)); unit normal is (-sin(theta), cos(theta)).
+        val nx = (-kotlin.math.sin(theta)).toFloat()
+        val ny = kotlin.math.cos(theta).toFloat()
+        val c = (nx * meanX + ny * meanY).toFloat()
+        return Line2D(nx, ny, c)
+    }
+
+    private fun intersectLines(a: Line2D, b: Line2D): Pair<Float, Float>? {
+        val det = a.nx * b.ny - b.nx * a.ny
+        if (abs(det) < 0.12f) return null // Reject near-parallel lines (< ~7 deg apart)
+        val x = (a.c * b.ny - b.c * a.ny) / det
+        val y = (a.nx * b.c - b.nx * a.c) / det
+        return x to y
     }
 
     private fun isValidDocumentQuad(quad: DocumentQuad, componentAreaFraction: Float): Boolean {

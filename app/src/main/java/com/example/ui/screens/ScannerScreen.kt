@@ -787,7 +787,7 @@ fun ScannerScreen(
                                     val capture = ImageCapture.Builder()
                                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                                         .setResolutionSelector(resSelector)
-                                        .setJpegQuality(98)
+                                        .setJpegQuality(92)
                                         .build()
                                     imageCapture = capture
                                     val selector = if (useBackCamera) CameraSelector.DEFAULT_BACK_CAMERA

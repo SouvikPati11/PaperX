@@ -60,6 +60,7 @@ import com.example.data.prefs.AppThemeMode
 import com.example.ui.FileFilterTab
 import com.example.ui.PaperXViewModel
 import com.example.ui.components.ProcessingDialog
+import com.example.ui.components.ShareQualityDialog
 import com.example.ui.navigation.PaperXRoutes
 import com.example.ui.screens.AllToolsScreen
 import com.example.ui.screens.CompressToolScreen
@@ -149,6 +150,7 @@ private fun PaperXRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     var showDocPickerSheet by remember { mutableStateOf<((PdfDocumentEntity) -> Unit)?>(null) }
     var exportPendingFile by remember { mutableStateOf<File?>(null) }
+    var shareTargetDoc by remember { mutableStateOf<PdfDocumentEntity?>(null) }
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
@@ -276,7 +278,7 @@ private fun PaperXRoot(
                         saveAsLauncher.launch(doc.displayName)
                     }
                     val shareDoc: (PdfDocumentEntity) -> Unit = { doc ->
-                        ShareExportUtils.sharePdf(context, File(doc.filePath), doc.displayName)
+                        shareTargetDoc = doc
                     }
                     val pickOrImportForEditor: () -> Unit = {
                         val unlocked = allDocs.filter { !it.isPasswordProtected }
@@ -676,6 +678,15 @@ private fun PaperXRoot(
             dismissButton = {
                 TextButton(onClick = { showDocPickerSheet = null }) { Text("Cancel") }
             },
+        )
+    }
+
+    shareTargetDoc?.let { target ->
+        ShareQualityDialog(
+            sourceFile = File(target.filePath),
+            displayName = target.displayName,
+            isPasswordProtected = target.isPasswordProtected,
+            onDismiss = { shareTargetDoc = null },
         )
     }
 

@@ -32,14 +32,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.BrandingWatermark
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Highlight
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.AlertDialog
@@ -95,9 +99,21 @@ import com.example.pdf.InkSwatch
 import com.example.pdf.NativePdfRenderer
 import com.example.pdf.NormalizedPoint
 import com.example.pdf.NormalizedRect
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import com.example.pdf.PdfBoxProcessor
+import com.example.pdf.WatermarkConfig
+import com.example.pdf.WatermarkStyle
 import com.example.ui.OperationFeedback
 import com.example.ui.components.PaperXTopBar
+import com.example.ui.components.WatermarkEditorSheet
+import com.example.ui.components.watermarkPreviewFontStyle
 import com.example.ui.theme.InkBlack
 import com.example.ui.theme.InkBlue
 import com.example.ui.theme.InkGreen
@@ -206,8 +222,12 @@ fun PdfEditorScreen(
     var eraserCursor by remember { mutableStateOf<NormalizedPoint?>(null) }
 
     val annotations = remember { mutableStateListOf<EditorAnnotation>() }
+    val watermarks = remember { mutableStateListOf<WatermarkConfig>() }
     val undoStack = remember { mutableStateListOf<EditorHistoryAction>() }
     val redoStack = remember { mutableStateListOf<EditorHistoryAction>() }
+    var pageDimensions by remember { mutableStateOf<List<NativePdfRenderer.PageDimension>>(emptyList()) }
+    var showWatermarkSheet by remember { mutableStateOf(false) }
+    var editingWatermarkIndex by remember { mutableStateOf<Int?>(null) }
 
     // Active drag gesture preview state
     var liveStart by remember { mutableStateOf<NormalizedPoint?>(null) }
@@ -220,6 +240,7 @@ fun PdfEditorScreen(
 
     val savedSignatures by repository.savedSignatures
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val density = LocalDensity.current
 
     LaunchedEffect(docId) {
         val loaded = repository.getById(docId)
@@ -238,6 +259,7 @@ fun PdfEditorScreen(
         } else {
             renderer = r
             pageCount = r.pageCount
+            pageDimensions = r.getPageDimensions()
             currentPage = currentPage.coerceIn(0, (r.pageCount - 1).coerceAtLeast(0))
         }
     }
@@ -305,12 +327,12 @@ fun PdfEditorScreen(
                 IconButton(
                     onClick = {
                         val targetDoc = doc ?: return@IconButton
-                        if (annotations.isEmpty()) {
-                            onPostMessage("Add a highlight, note, drawing, or signature first.")
+                        if (annotations.isEmpty() && watermarks.isEmpty()) {
+                            onPostMessage("Add a highlight, note, drawing, signature, or watermark first.")
                             return@IconButton
                         }
                         scope.launch {
-                            onSetBusy("Saving annotated PDF…")
+                            onSetBusy("Saving edited PDF…")
                             val out = repository.allocateOutputFile(
                                 "${targetDoc.displayName.removeSuffix(".pdf")}_edited.pdf",
                             )
@@ -318,14 +340,19 @@ fun PdfEditorScreen(
                                 input = File(targetDoc.filePath),
                                 annotations = annotations.toList(),
                                 output = out,
+                                watermarks = watermarks.toList(),
                             )
                             onSetBusy(null)
                             res.onSuccess { file ->
                                 val saved = repository.registerFile(file, file.name, openNow = true)
+                                val totalItems = annotations.size + watermarks.size
+                                val wmSuffix = if (watermarks.isNotEmpty()) {
+                                    " incl. ${watermarks.size} watermark(s)"
+                                } else ""
                                 onComplete(
                                     OperationFeedback(
                                         title = "Edits Saved!",
-                                        summary = "Created ${saved.displayName} with ${annotations.size} annotation(s) embedded.",
+                                        summary = "Created ${saved.displayName} with $totalItems edit(s)$wmSuffix embedded.",
                                         document = saved,
                                     ),
                                 )
@@ -396,6 +423,18 @@ fun PdfEditorScreen(
                                                 redoStack.clear()
                                             }
                                         }
+                                        EditorTool.WATERMARK -> {
+                                            val customIdx = watermarks.indexOfLast {
+                                                it.effectiveStyle == WatermarkStyle.CUSTOM &&
+                                                    (it.targetPages == null || currentPage in it.targetPages)
+                                            }
+                                            if (customIdx >= 0) {
+                                                watermarks[customIdx] = watermarks[customIdx].copy(
+                                                    customXNorm = pt.x.coerceIn(0.05f, 0.95f),
+                                                    customYNorm = pt.y.coerceIn(0.05f, 0.95f),
+                                                )
+                                            }
+                                        }
                                         else -> Unit
                                     }
                                 }
@@ -457,6 +496,18 @@ fun PdfEditorScreen(
                                                     }
                                                 } else {
                                                     liveStroke.add(pt)
+                                                }
+                                            }
+                                            EditorTool.WATERMARK -> {
+                                                val customIdx = watermarks.indexOfLast {
+                                                    it.effectiveStyle == WatermarkStyle.CUSTOM &&
+                                                        (it.targetPages == null || currentPage in it.targetPages)
+                                                }
+                                                if (customIdx >= 0) {
+                                                    watermarks[customIdx] = watermarks[customIdx].copy(
+                                                        customXNorm = pt.x.coerceIn(0.05f, 0.95f),
+                                                        customYNorm = pt.y.coerceIn(0.05f, 0.95f),
+                                                    )
                                                 }
                                             }
                                             else -> Unit
@@ -675,6 +726,43 @@ fun PdfEditorScreen(
                                 }
                             }
                         }
+                        // Live PaperX watermark preview matched 1:1 to PDFBox coordinate & font math
+                        val pageWatermarks = watermarks.filter { it.targetPages == null || currentPage in it.targetPages }
+                        if (pageWatermarks.isNotEmpty()) {
+                            val pdfWidthPt = pageDimensions.getOrNull(currentPage)?.width?.coerceAtLeast(1f) ?: 595f
+                            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                                val containerW = constraints.maxWidth.toFloat()
+                                val containerH = constraints.maxHeight.toFloat()
+                                val scaleFactor = containerW / pdfWidthPt
+                                pageWatermarks.forEach { wm ->
+                                    val (family, weight, fStyle) = watermarkPreviewFontStyle(wm.fontStyle)
+                                    val previewFontSp = with(density) { (wm.fontSizePt * scaleFactor).coerceAtLeast(8f).toSp() }
+                                    val centers = PdfBoxProcessor.resolveWatermarkCenters(wm)
+                                    centers.forEach { (vx, vy) ->
+                                        var labelSize by remember { mutableStateOf(IntSize.Zero) }
+                                        Text(
+                                            text = wm.text.trim(),
+                                            color = Color(wm.colorArgb),
+                                            fontSize = previewFontSp,
+                                            fontFamily = family,
+                                            fontWeight = weight,
+                                            fontStyle = fStyle,
+                                            maxLines = 1,
+                                            modifier = Modifier
+                                                .onSizeChanged { labelSize = it }
+                                                .offset {
+                                                    IntOffset(
+                                                        x = (vx * containerW - labelSize.width / 2f).roundToInt(),
+                                                        y = (vy * containerH - labelSize.height / 2f).roundToInt(),
+                                                    )
+                                                }
+                                                .alpha(wm.opacity)
+                                                .graphicsLayer(rotationZ = -wm.rotationDegrees),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -712,21 +800,109 @@ fun PdfEditorScreen(
                     .navigationBarsPadding()
                     .padding(top = 8.dp, bottom = 10.dp),
             ) {
-                Row(
+                LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
                 ) {
-                    EditorToolBtn(Icons.Rounded.Highlight, "Highlight", activeTool == EditorTool.HIGHLIGHT) { activeTool = EditorTool.HIGHLIGHT }
-                    EditorToolBtn(Icons.Rounded.TextFields, "Text", activeTool == EditorTool.TEXT) { activeTool = EditorTool.TEXT }
-                    EditorToolBtn(Icons.Rounded.Brush, "Draw", activeTool == EditorTool.DRAW) { activeTool = EditorTool.DRAW }
-                    EditorToolBtn(Icons.Rounded.Draw, "Signature", activeTool == EditorTool.SIGNATURE) {
-                        activeTool = EditorTool.SIGNATURE
-                        pendingSignaturePoint = NormalizedPoint(0.28f, 0.72f)
-                        showSignatureSheet = true
+                    item { EditorToolBtn(Icons.Rounded.Highlight, "Highlight", activeTool == EditorTool.HIGHLIGHT, "editor_tool_highlight") { activeTool = EditorTool.HIGHLIGHT } }
+                    item { EditorToolBtn(Icons.Rounded.TextFields, "Text", activeTool == EditorTool.TEXT, "editor_tool_text") { activeTool = EditorTool.TEXT } }
+                    item { EditorToolBtn(Icons.Rounded.Brush, "Draw", activeTool == EditorTool.DRAW, "editor_tool_draw") { activeTool = EditorTool.DRAW } }
+                    item {
+                        EditorToolBtn(Icons.Rounded.Draw, "Sign", activeTool == EditorTool.SIGNATURE, "editor_tool_signature") {
+                            activeTool = EditorTool.SIGNATURE
+                            pendingSignaturePoint = NormalizedPoint(0.28f, 0.72f)
+                            showSignatureSheet = true
+                        }
                     }
-                    EditorToolBtn(Icons.Rounded.AutoFixOff, "Erase", activeTool == EditorTool.ERASER) { activeTool = EditorTool.ERASER }
+                    item {
+                        EditorToolBtn(Icons.AutoMirrored.Rounded.BrandingWatermark, "Watermark", activeTool == EditorTool.WATERMARK, "editor_tool_watermark") {
+                            activeTool = EditorTool.WATERMARK
+                            if (watermarks.isEmpty()) {
+                                editingWatermarkIndex = null
+                                showWatermarkSheet = true
+                            }
+                        }
+                    }
+                    item { EditorToolBtn(Icons.Rounded.AutoFixOff, "Erase", activeTool == EditorTool.ERASER, "editor_tool_eraser") { activeTool = EditorTool.ERASER } }
                 }
-                if (activeTool == EditorTool.ERASER) {
+                if (activeTool == EditorTool.WATERMARK) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "PaperX Watermarks (${watermarks.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Button(
+                                onClick = {
+                                    editingWatermarkIndex = null
+                                    showWatermarkSheet = true
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = PaperXRed),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.height(48.dp).testTag("editor_add_watermark_btn"),
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add", color = PaperXWhite)
+                            }
+                        }
+                        if (watermarks.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(watermarks.size) { idx ->
+                                    val wm = watermarks[idx]
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.height(48.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(start = 10.dp, end = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "${wm.text} • ${wm.effectiveStyle.label}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    editingWatermarkIndex = idx
+                                                    showWatermarkSheet = true
+                                                },
+                                                modifier = Modifier.testTag("editor_wm_edit_$idx"),
+                                            ) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = "Edit watermark", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(
+                                                onClick = { watermarks.removeAt(idx) },
+                                                modifier = Modifier.testTag("editor_wm_remove_$idx"),
+                                            ) {
+                                                Icon(Icons.Rounded.Delete, contentDescription = "Remove watermark", tint = PaperXRed, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Watermarks added here can be edited or removed before saving. Pre-existing embedded PDF watermarks cannot be removed automatically.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else if (activeTool == EditorTool.ERASER) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -910,6 +1086,37 @@ fun PdfEditorScreen(
             },
         )
     }
+
+    if (showWatermarkSheet) {
+        val editIdx = editingWatermarkIndex
+        val existing = editIdx?.let { watermarks.getOrNull(it) }
+        WatermarkEditorSheet(
+            initialConfig = existing,
+            pageCount = pageCount.coerceAtLeast(1),
+            currentPageIndex = currentPage,
+            onDismiss = {
+                showWatermarkSheet = false
+                editingWatermarkIndex = null
+            },
+            onDelete = if (editIdx != null && existing != null) {
+                {
+                    watermarks.removeAt(editIdx)
+                    showWatermarkSheet = false
+                    editingWatermarkIndex = null
+                }
+            } else null,
+            onError = onPostMessage,
+            onSave = { updated ->
+                if (editIdx != null && editIdx in watermarks.indices) {
+                    watermarks[editIdx] = updated
+                } else {
+                    watermarks.add(updated)
+                }
+                showWatermarkSheet = false
+                editingWatermarkIndex = null
+            },
+        )
+    }
 }
 
 @Composable
@@ -917,13 +1124,15 @@ private fun EditorToolBtn(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean,
+    tag: String = "",
     onClick: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .then(if (tag.isNotEmpty()) Modifier.testTag(tag) else Modifier),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(

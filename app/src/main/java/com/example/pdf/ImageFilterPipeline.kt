@@ -118,8 +118,21 @@ object ImageFilterPipeline {
         val leftH = hypot(blx - tlx, bly - tly)
         val rightH = hypot(brx - trx, bry - try_)
 
-        val dstW = max(topW, bottomW).roundToInt().coerceIn(16, max(source.width, source.height))
-        val dstH = max(leftH, rightH).roundToInt().coerceIn(16, max(source.width, source.height))
+        val rawW = max(topW, bottomW)
+        val rawH = max(leftH, rightH)
+        val correctedAspect = estimatePerspectiveAspectRatio(
+            tlx, tly, trx, try_, brx, bry, blx, bly, sw, sh, rawW / rawH.coerceAtLeast(1f),
+        )
+        val maxSide = max(source.width, source.height).toFloat()
+        val (dstWf, dstHf) = if (correctedAspect >= 1f) {
+            val w = rawW.coerceIn(16f, maxSide)
+            w to (w / correctedAspect).coerceIn(16f, maxSide)
+        } else {
+            val h = rawH.coerceIn(16f, maxSide)
+            (h * correctedAspect).coerceIn(16f, maxSide) to h
+        }
+        val dstW = dstWf.roundToInt().coerceIn(16, max(source.width, source.height))
+        val dstH = dstHf.roundToInt().coerceIn(16, max(source.width, source.height))
 
         val srcPts = floatArrayOf(tlx, tly, trx, try_, brx, bry, blx, bly)
         val dstPts = floatArrayOf(0f, 0f, dstW.toFloat(), 0f, dstW.toFloat(), dstH.toFloat(), 0f, dstH.toFloat())
@@ -135,6 +148,56 @@ object ImageFilterPipeline {
         canvas.drawBitmap(source, matrix, paint)
         if (recycleSource && result !== source) source.recycle()
         return result
+    }
+
+    /**
+     * Estimates the true width/height aspect ratio of a planar rectangle photographed at an angle
+     * using Zhang's single-view focal-length geometry centered at the image midpoint.
+     * Falls back cleanly to [fallbackAspect] whenever the quad is nearly fronto-parallel or
+     * when vanishing-point terms are ill-conditioned.
+     *
+     * Note: A 4-point planar homography corrects tilt/perspective on flat sheets only;
+     * it cannot flatten physically curled or arched pages.
+     */
+    private fun estimatePerspectiveAspectRatio(
+        tlx: Float, tly: Float,
+        trx: Float, try_: Float,
+        brx: Float, bry: Float,
+        blx: Float, bly: Float,
+        imgW: Float, imgH: Float,
+        fallbackAspect: Float,
+    ): Float {
+        val u0 = imgW * 0.5
+        val v0 = imgH * 0.5
+        val m1x = tlx - u0; val m1y = tly - v0
+        val m2x = trx - u0; val m2y = try_ - v0
+        val m3x = blx - u0; val m3y = bly - v0
+        val m4x = brx - u0; val m4y = bry - v0
+
+        fun cross2(ax: Double, ay: Double, bx: Double, by: Double) = ax * by - ay * bx
+        val denom1 = cross2(m2x - m4x, m2y - m4y, m3x - m4x, m3y - m4y)
+        val denom2 = cross2(m3x - m4x, m3y - m4y, m2x - m4x, m2y - m4y)
+        if (abs(denom1) < 1e-3 || abs(denom2) < 1e-3) return fallbackAspect
+
+        val k2 = cross2(m1x - m4x, m1y - m4y, m3x - m4x, m3y - m4y) / denom1
+        val k3 = cross2(m1x - m4x, m1y - m4y, m2x - m4x, m2y - m4y) / denom2
+        if (abs(k2 - 1.0) < 0.04 && abs(k3 - 1.0) < 0.04) return fallbackAspect
+
+        val a = k2 * m2x - m1x; val b = k2 * m2y - m1y; val c = k2 - 1.0
+        val d = k3 * m3x - m1x; val e = k3 * m3y - m1y; val g = k3 - 1.0
+        if (abs(c * g) < 1e-4) return fallbackAspect
+        val f2 = -((a * d + b * e) / (c * g))
+        if (f2 <= 100.0 || !f2.isFinite()) return fallbackAspect
+
+        val num = a * a + b * b + c * c * f2
+        val den = d * d + e * e + g * g * f2
+        if (num <= 1.0 || den <= 1.0) return fallbackAspect
+        val ratio = kotlin.math.sqrt(num / den).toFloat()
+        return if (ratio.isFinite() && ratio in (fallbackAspect * 0.55f)..(fallbackAspect * 1.8f)) {
+            ratio.coerceIn(0.32f, 3.1f)
+        } else {
+            fallbackAspect
+        }
     }
 
     /**

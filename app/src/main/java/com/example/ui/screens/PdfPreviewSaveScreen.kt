@@ -86,6 +86,7 @@ import com.example.data.repo.DocumentRepository
 import com.example.pdf.NativePdfRenderer
 import com.example.pdf.PdfBoxProcessor
 import com.example.ui.components.PaperXTopBar
+import com.example.ui.components.ShareQualityDialog
 import com.example.ui.theme.PaperXRed
 import com.example.ui.theme.PaperXWhite
 import com.example.util.FormatUtils
@@ -129,6 +130,7 @@ fun PdfPreviewSaveScreen(
     var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
     var showAddPageSheet by remember { mutableStateOf(false) }
+    var shareTargetDoc by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var pageCount by remember { mutableIntStateOf(0) }
     var pageRatios by remember { mutableStateOf<List<Float>>(emptyList()) }
     var isLocked by remember { mutableStateOf(false) }
@@ -558,11 +560,7 @@ fun PdfPreviewSaveScreen(
                     OutlinedButton(
                         onClick = {
                             persistSave(true) { updated ->
-                                ShareExportUtils.sharePdf(
-                                    context = context,
-                                    file = File(updated.filePath),
-                                    displayName = updated.displayName,
-                                )
+                                shareTargetDoc = updated
                             }
                         },
                         enabled = !isSaving,
@@ -680,6 +678,15 @@ fun PdfPreviewSaveScreen(
                     },
                 ) { Text("Leave Anyway") }
             },
+        )
+    }
+
+    shareTargetDoc?.let { target ->
+        ShareQualityDialog(
+            sourceFile = File(target.filePath),
+            displayName = target.displayName,
+            isPasswordProtected = target.isPasswordProtected,
+            onDismiss = { shareTargetDoc = null },
         )
     }
 }

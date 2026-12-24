@@ -297,11 +297,13 @@ class PdfQualityAndToolsRobolectricTest {
             val page = doc.getPage(0)
             val xObjName = page.resources.xObjectNames.first()
             val img = page.resources.getXObject(xObjName) as PDImageXObject
-            // Must preserve full native resolution (no 2000px downscale cap!)
+            // Must preserve full native resolution (no downscale cap!) inside mobile-friendly points
             assertEquals(2400, img.width)
             assertEquals(3200, img.height)
-            assertEquals(2400f, page.mediaBox.width, 0.5f)
-            assertEquals(3200f, page.mediaBox.height, 0.5f)
+            assertEquals(595f, page.mediaBox.width, 1.0f)
+            assertEquals(793.33f, page.mediaBox.height, 1.0f)
+            assertEquals(page.mediaBox.width, page.cropBox.width, 0.5f)
+            assertEquals(page.mediaBox.height, page.cropBox.height, 0.5f)
         }
     }
 

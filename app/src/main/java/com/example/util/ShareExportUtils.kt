@@ -22,6 +22,30 @@ object ShareExportUtils {
         return FileProvider.getUriForFile(context, authority, file)
     }
 
+    fun sharedCacheDir(context: Context): File =
+        File(context.cacheDir, "shared").apply { mkdirs() }
+
+    /**
+     * Removes stale temporary shared PDF copies older than [maxAgeMs] so cache storage stays lean
+     * without breaking in-flight Android share intents.
+     */
+    fun cleanupSharedCache(context: Context, maxAgeMs: Long = 10 * 60 * 1000L) {
+        val dir = File(context.cacheDir, "shared")
+        if (!dir.exists()) return
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.lastModified() < cutoff) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
+    fun createTempShareFile(context: Context, displayName: String, suffix: String): File {
+        cleanupSharedCache(context)
+        val stem = FormatUtils.sanitizePdfFileName(displayName).removeSuffix(".pdf")
+        return File(sharedCacheDir(context), "${stem}_${suffix}_${System.currentTimeMillis()}.pdf")
+    }
+
     fun sharePdf(context: Context, file: File, displayName: String) {
         if (!file.exists()) return
         val uri = getShareUri(context, file)
