@@ -10,9 +10,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.BrandingWatermark
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
-import androidx.compose.material.icons.rounded.BrandingWatermark
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
@@ -94,7 +94,7 @@ fun AllToolsScreen(
         ToolTileSpec("Reorder\nPages", Icons.Rounded.AutoAwesomeMotion, TileMintBg, TileMintBgDark, TileMintIcon, onReorder),
         ToolTileSpec("Image\nto PDF", Icons.Rounded.Image, TileSkyBg, TileSkyBgDark, TileSkyIcon, onImageToPdf),
         ToolTileSpec("Edit\nPDF", Icons.Rounded.Edit, TileRoseBg, TileRoseBgDark, TileRoseIcon, onEdit),
-        ToolTileSpec("Watermark\nPDF", Icons.Rounded.BrandingWatermark, TileLavenderBg, TileLavenderBgDark, TileLavenderIcon, onWatermark),
+        ToolTileSpec("Watermark\nPDF", Icons.AutoMirrored.Rounded.BrandingWatermark, TileLavenderBg, TileLavenderBgDark, TileLavenderIcon, onWatermark),
         ToolTileSpec("Sign\nPDF", Icons.Rounded.Draw, TileBlueBg, TileBlueBgDark, TileBlueIcon, onSign),
         ToolTileSpec("Protect\nPDF", Icons.Rounded.Lock, TileAmberBg, TileAmberBgDark, TileAmberIcon, onProtect),
     )

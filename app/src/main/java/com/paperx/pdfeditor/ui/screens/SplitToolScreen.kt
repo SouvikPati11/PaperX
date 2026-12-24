@@ -238,12 +238,13 @@ fun SplitToolScreen(
                                     lastDoc = repository.registerFile(dest, dest.name)
                                 }
                                 tempOutDir.deleteRecursively()
-                                if (lastDoc != null) {
+                                val finalDoc = lastDoc
+                                if (finalDoc != null) {
                                     onComplete(
                                         OperationFeedback(
                                             title = "Split Complete!",
                                             summary = "Created ${files.size} separate single-page PDFs in My Files.",
-                                            document = lastDoc!!,
+                                            document = finalDoc,
                                         ),
                                     )
                                 }

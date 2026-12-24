@@ -255,7 +255,7 @@ internal fun ScannerAdjustPanel(
                 modifier = Modifier.weight(1f).testTag("scan_contrast_slider"),
             )
             Text(
-                text = String.format("%.2fx", contrast),
+                text = String.format(java.util.Locale.US, "%.2fx", contrast),
                 color = Color(0xFFDADADA),
                 style = MaterialTheme.typography.labelSmall,
                 textAlign = TextAlign.End,
