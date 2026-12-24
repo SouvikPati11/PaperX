@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <exclude domain="sharedpref" path="device.xml" />
-    <exclude domain="file" path="temp/" />
+    <!-- Exclude all user PDFs, signatures, Room database, and DataStore preferences from cloud backup -->
+    <exclude domain="file" path="documents/" />
+    <exclude domain="file" path="signatures/" />
+    <exclude domain="file" path="datastore/" />
+    <exclude domain="database" path="paperx_db" />
     <exclude domain="database" path="paperx_db-wal" />
     <exclude domain="database" path="paperx_db-shm" />
+    <exclude domain="database" path="paperx_db-journal" />
+    <exclude domain="sharedpref" path="device.xml" />
 </full-backup-content>
