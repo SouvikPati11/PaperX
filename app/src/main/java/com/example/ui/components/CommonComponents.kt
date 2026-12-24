@@ -270,11 +270,13 @@ fun PastelToolCard(
     verticalPadding: Dp = 12.dp,
     labelGap: Dp = 8.dp,
     cornerRadius: Dp = 18.dp,
+    border: BorderStroke? = null,
     tag: String = "tool_card_${title.lowercase().replace(' ', '_')}",
 ) {
     Surface(
         shape = RoundedCornerShape(cornerRadius),
         color = backgroundColor,
+        border = border,
         modifier = modifier
             .fillMaxWidth()
             .height(height)

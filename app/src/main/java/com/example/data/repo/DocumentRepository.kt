@@ -120,9 +120,60 @@ class DocumentRepository(
         }
     }
 
+    fun generateDefaultPdfName(prefix: String = "PaperX_Document"): String {
+        val cleanPrefix = prefix.trim().ifEmpty { "PaperX_Document" }
+        var index = 1
+        while (true) {
+            val candidate = "${cleanPrefix}_${index.toString().padStart(3, '0')}.pdf"
+            if (!File(documentsDir, candidate).exists()) {
+                return candidate
+            }
+            index++
+        }
+    }
+
+    suspend fun renameFileAndRecord(doc: PdfDocumentEntity, desiredName: String): Result<PdfDocumentEntity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val safe = FormatUtils.sanitizePdfFileName(desiredName, "PaperX_Document_001")
+                if (safe == doc.displayName) return@runCatching doc
+                val currentFile = File(doc.filePath)
+                if (!currentFile.exists()) error("PDF file not found on device.")
+                val targetFile = if (File(documentsDir, safe).absolutePath == currentFile.absolutePath) {
+                    currentFile
+                } else {
+                    allocateOutputFile(safe)
+                }
+                if (targetFile.absolutePath != currentFile.absolutePath) {
+                    if (!currentFile.renameTo(targetFile)) {
+                        currentFile.copyTo(targetFile, overwrite = true)
+                        currentFile.delete()
+                    }
+                }
+                val updated = doc.copy(
+                    displayName = targetFile.name,
+                    filePath = targetFile.absolutePath,
+                    sizeBytes = targetFile.length(),
+                )
+                documentDao.update(updated)
+                updated
+            }
+        }
+
     suspend fun delete(doc: PdfDocumentEntity) = withContext(Dispatchers.IO) {
         runCatching { File(doc.filePath).delete() }
         documentDao.delete(doc)
+    }
+
+    fun cleanupScanFiles(paths: Collection<String>) {
+        paths.forEach { path ->
+            runCatching {
+                val f = File(path)
+                if (f.exists() && f.absolutePath.startsWith(scansDir.absolutePath)) {
+                    f.delete()
+                }
+            }
+        }
     }
 
     fun getBookmarks(documentId: Long): Flow<List<BookmarkEntity>> =

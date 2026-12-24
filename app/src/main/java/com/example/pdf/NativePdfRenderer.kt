@@ -33,12 +33,28 @@ class NativePdfRenderer(file: File) : Closeable {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
+    suspend fun getPageAspectRatios(): List<Float> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val ratios = MutableList(pageCount) { 1.414f }
+            for (i in 0 until pageCount) {
+                runCatching {
+                    renderer.openPage(i).use { page ->
+                        if (page.width > 0 && page.height > 0) {
+                            ratios[i] = page.height.toFloat() / page.width.toFloat()
+                        }
+                    }
+                }
+            }
+            ratios
+        }
+    }
+
     suspend fun renderPage(
         pageIndex: Int,
         targetWidthPx: Int = 1080,
     ): Bitmap? = withContext(Dispatchers.IO) {
         if (pageIndex !in 0 until pageCount) return@withContext null
-        val clampedWidth = targetWidthPx.coerceIn(180, 1800)
+        val clampedWidth = targetWidthPx.coerceIn(180, 2400)
         val cacheKey = "${pageIndex}_$clampedWidth"
         bitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
 

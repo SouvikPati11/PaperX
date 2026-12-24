@@ -19,6 +19,7 @@ import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.util.Matrix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -208,46 +209,204 @@ object PdfBoxProcessor {
                 for (i in 0 until doc.numberOfPages) {
                     val crop = cropRectsByPage[i]?.clamped() ?: continue
                     if (crop.isFullPage) continue
-                    val page = doc.getPage(i)
-                    val base = page.cropBox ?: page.mediaBox
-                    val rotation = ((page.rotation % 360) + 360) % 360
-                    // Map visual top-left normalized rect to PDF unrotated bottom-left rect
-                    val (ul, ub, ur, ut) = when (rotation) {
-                        90 -> floatArrayOf(
-                            crop.top,
-                            crop.left,
-                            crop.bottom,
-                            crop.right,
-                        )
-                        180 -> floatArrayOf(
-                            1f - crop.right,
-                            crop.top,
-                            1f - crop.left,
-                            crop.bottom,
-                        )
-                        270 -> floatArrayOf(
-                            1f - crop.bottom,
-                            1f - crop.right,
-                            1f - crop.top,
-                            1f - crop.left,
-                        )
-                        else -> floatArrayOf(
-                            crop.left,
-                            1f - crop.bottom,
-                            crop.right,
-                            1f - crop.top,
-                        )
-                    }
-                    val llx = base.lowerLeftX + ul * base.width
-                    val lly = base.lowerLeftY + ub * base.height
-                    val urx = base.lowerLeftX + ur * base.width
-                    val ury = base.lowerLeftY + ut * base.height
-                    page.cropBox = PDRectangle(llx, lly, max(10f, urx - llx), max(10f, ury - lly))
+                    applyCropToPage(doc.getPage(i), crop)
                 }
                 doc.save(output)
             }
             output
         }
+    }
+
+    /**
+     * Applies a visual top-left normalized crop rectangle to [page]'s cropBox while preserving
+     * the underlying mediaBox and all vector/image content outside the crop region.
+     */
+    private fun applyCropToPage(page: PDPage, rawCrop: NormalizedRect) {
+        val crop = rawCrop.clamped()
+        if (crop.isFullPage) return
+        val base = page.cropBox ?: page.mediaBox
+        val rotation = ((page.rotation % 360) + 360) % 360
+        val (ul, ub, ur, ut) = when (rotation) {
+            90 -> floatArrayOf(crop.top, crop.left, crop.bottom, crop.right)
+            180 -> floatArrayOf(1f - crop.right, crop.top, 1f - crop.left, crop.bottom)
+            270 -> floatArrayOf(1f - crop.bottom, 1f - crop.right, 1f - crop.top, 1f - crop.left)
+            else -> floatArrayOf(crop.left, 1f - crop.bottom, crop.right, 1f - crop.top)
+        }
+        val llx = base.lowerLeftX + ul * base.width
+        val lly = base.lowerLeftY + ub * base.height
+        val urx = base.lowerLeftX + ur * base.width
+        val ury = base.lowerLeftY + ut * base.height
+        page.cropBox = PDRectangle(llx, lly, max(10f, urx - llx), max(10f, ury - lly))
+    }
+
+    /**
+     * Unified non-destructive export for Page Organizer sessions.
+     * Supports reordering, rotating (90/180/270), per-page cropping (preserving mediaBox),
+     * deleting, and importing pages from multiple source PDFs in one pass while preserving
+     * vector text, fonts, graphics, and original embedded image resolution.
+     */
+    suspend fun exportManagedPages(
+        pages: List<ManagedPdfPage>,
+        output: File,
+        passwordsByPath: Map<String, String> = emptyMap(),
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val activePages = pages.filter { !it.isDeleted }
+            require(activePages.isNotEmpty()) {
+                "Cannot export an empty PDF. Keep at least one page."
+            }
+            output.parentFile?.mkdirs()
+            val openedDocs = linkedMapOf<String, PDDocument>()
+            try {
+                activePages.map { it.sourceFilePath }.distinct().forEach { path ->
+                    val file = File(path)
+                    require(file.exists()) { "Source PDF not found: ${file.name}" }
+                    openedDocs[path] = loadDocument(file, passwordsByPath[path])
+                }
+                PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { dst ->
+                    // Preserve document metadata from the first source PDF when available
+                    openedDocs.values.firstOrNull()?.documentInformation?.let { info ->
+                        dst.documentInformation = info
+                    }
+                    for (entry in activePages) {
+                        val srcDoc = openedDocs[entry.sourceFilePath] ?: continue
+                        if (entry.sourcePageIndex !in 0 until srcDoc.numberOfPages) continue
+                        val srcPage = srcDoc.getPage(entry.sourcePageIndex)
+                        val imported = dst.importPage(srcPage)
+                        val combinedRotation = ((srcPage.rotation + entry.addedRotation) % 360 + 360) % 360
+                        imported.rotation = combinedRotation
+                        srcPage.cropBox?.let { imported.cropBox = it }
+                        entry.cropRect?.let { crop ->
+                            if (!crop.isFullPage) applyCropToPage(imported, crop)
+                        }
+                    }
+                    require(dst.numberOfPages > 0) { "No valid pages remained to export." }
+                    dst.save(output)
+                }
+            } finally {
+                openedDocs.values.forEach { doc ->
+                    runCatching { doc.close() }
+                }
+            }
+            output
+        }
+    }
+
+    /**
+     * Permanently embeds a text watermark onto all or selected pages using PDFBox content streams.
+     * Preserves original vector text, graphics, fonts, and embedded images.
+     */
+    suspend fun applyWatermark(
+        input: File,
+        config: WatermarkConfig,
+        output: File,
+        password: String? = null,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeText = config.text.trim().filter { it.code in 32..126 }
+            require(safeText.isNotEmpty()) { "Enter watermark text." }
+            output.parentFile?.mkdirs()
+
+            val font = PDType1Font.HELVETICA_BOLD
+            val fontSize = config.fontSizePt.coerceIn(10f, 120f)
+            val textWidthPt = (font.getStringWidth(safeText) / 1000f) * fontSize
+            val textHeightPt = fontSize * 0.72f
+            val alpha = config.opacity.coerceIn(0.05f, 1f)
+            val c = config.colorArgb
+            val r = Color.red(c)
+            val g = Color.green(c)
+            val b = Color.blue(c)
+            val angleRad = Math.toRadians(config.rotationDegrees.toDouble())
+
+            loadDocument(input, password).use { doc ->
+                val gs = PDExtendedGraphicsState().apply {
+                    nonStrokingAlphaConstant = alpha
+                }
+                for (i in 0 until doc.numberOfPages) {
+                    if (config.targetPages != null && i !in config.targetPages) continue
+                    val page = doc.getPage(i)
+                    val box = page.cropBox ?: page.mediaBox
+                    val pw = box.width
+                    val ph = box.height
+                    val ox = box.lowerLeftX
+                    val oy = box.lowerLeftY
+                    val rotation = ((page.rotation % 360) + 360) % 360
+
+                    val centers = when (config.position) {
+                        WatermarkPosition.CENTER -> listOf(Pair(0.5f, 0.5f))
+                        WatermarkPosition.TOP_LEFT -> listOf(Pair(0.22f, 0.14f))
+                        WatermarkPosition.TOP_RIGHT -> listOf(Pair(0.78f, 0.14f))
+                        WatermarkPosition.BOTTOM_LEFT -> listOf(Pair(0.22f, 0.86f))
+                        WatermarkPosition.BOTTOM_RIGHT -> listOf(Pair(0.78f, 0.86f))
+                        WatermarkPosition.TILED -> listOf(
+                            Pair(0.22f, 0.18f), Pair(0.78f, 0.18f),
+                            Pair(0.50f, 0.36f),
+                            Pair(0.22f, 0.54f), Pair(0.78f, 0.54f),
+                            Pair(0.50f, 0.72f),
+                            Pair(0.22f, 0.88f), Pair(0.78f, 0.88f),
+                        )
+                    }
+
+                    PDPageContentStream(
+                        doc,
+                        page,
+                        PDPageContentStream.AppendMode.APPEND,
+                        true,
+                        true,
+                    ).use { cs ->
+                        cs.saveGraphicsState()
+                        cs.setGraphicsStateParameters(gs)
+                        cs.setNonStrokingColor(r, g, b)
+                        for ((vx, vy) in centers) {
+                            val (px, py) = visualToPdfPoint(vx, vy, ox, oy, pw, ph, rotation)
+                            val matrix = Matrix.getTranslateInstance(px, py)
+                            matrix.concatenate(Matrix.getRotateInstance(angleRad + Math.toRadians(rotation.toDouble()), 0f, 0f))
+                            matrix.concatenate(Matrix.getTranslateInstance(-textWidthPt / 2f, -textHeightPt / 2f))
+                            cs.beginText()
+                            cs.setFont(font, fontSize)
+                            cs.setTextMatrix(matrix)
+                            cs.showText(safeText)
+                            cs.endText()
+                        }
+                        cs.restoreGraphicsState()
+                    }
+                }
+                doc.save(output)
+            }
+            output
+        }
+    }
+
+    private fun visualToPdfPoint(
+        vx: Float,
+        vy: Float,
+        ox: Float,
+        oy: Float,
+        pw: Float,
+        ph: Float,
+        rotation: Int,
+    ): Pair<Float, Float> {
+        return when (((rotation % 360) + 360) % 360) {
+            90 -> Pair(ox + vy * pw, oy + vx * ph)
+            180 -> Pair(ox + (1f - vx) * pw, oy + vy * ph)
+            270 -> Pair(ox + (1f - vy) * pw, oy + (1f - vx) * ph)
+            else -> Pair(ox + vx * pw, oy + (1f - vy) * ph)
+        }
+    }
+
+    private fun visualToPdfRect(
+        r: NormalizedRect,
+        ox: Float,
+        oy: Float,
+        pw: Float,
+        ph: Float,
+        rotation: Int,
+    ): PDRectangle {
+        val (x1, y1) = visualToPdfPoint(r.left, r.top, ox, oy, pw, ph, rotation)
+        val (x2, y2) = visualToPdfPoint(r.right, r.bottom, ox, oy, pw, ph, rotation)
+        val minX = min(x1, x2)
+        val minY = min(y1, y2)
+        return PDRectangle(minX, minY, max(1f, max(x1, x2) - minX), max(1f, max(y1, y2) - minY))
     }
 
     suspend fun compress(
@@ -302,44 +461,26 @@ object PdfBoxProcessor {
         imageFiles: List<File>,
         pageSize: PdfPageSize,
         output: File,
-        applyQuality: Int = 86,
+        applyQuality: Int = 95,
+        maxDimension: Int = 4200,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(imageFiles.isNotEmpty()) { "Select at least one image." }
             output.parentFile?.mkdirs()
-            PDDocument().use { doc ->
+            PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 for (imgFile in imageFiles) {
-                    val bmp = ImageFilterPipeline.decodeSampledBitmap(imgFile, maxDimension = 2000)
+                    val bmp = ImageFilterPipeline.decodeSampledBitmap(imgFile, maxDimension = maxDimension)
                         ?: continue
-                    val pdImage = JPEGFactory.createFromImage(
-                        doc,
-                        bmp,
-                        (applyQuality / 100f).coerceIn(0.4f, 0.95f),
-                    )
-                    val rect = when (pageSize) {
-                        PdfPageSize.FIT -> PDRectangle(bmp.width.toFloat(), bmp.height.toFloat())
-                        else -> {
-                            val landscape = bmp.width > bmp.height
-                            if (landscape) PDRectangle(pageSize.heightPt, pageSize.widthPt)
-                            else PDRectangle(pageSize.widthPt, pageSize.heightPt)
-                        }
+                    try {
+                        val pdImage = JPEGFactory.createFromImage(
+                            doc,
+                            bmp,
+                            (applyQuality / 100f).coerceIn(0.4f, 0.96f),
+                        )
+                        addImagePageToDocument(doc, pdImage, bmp.width, bmp.height, pageSize)
+                    } finally {
+                        bmp.recycle()
                     }
-                    val page = PDPage(rect)
-                    doc.addPage(page)
-
-                    val margin = if (pageSize == PdfPageSize.FIT) 0f else 24f
-                    val availW = max(1f, rect.width - margin * 2f)
-                    val availH = max(1f, rect.height - margin * 2f)
-                    val scale = min(availW / bmp.width.toFloat(), availH / bmp.height.toFloat())
-                    val drawW = bmp.width * scale
-                    val drawH = bmp.height * scale
-                    val drawX = (rect.width - drawW) / 2f
-                    val drawY = (rect.height - drawH) / 2f
-
-                    PDPageContentStream(doc, page).use { cs ->
-                        cs.drawImage(pdImage, drawX, drawY, drawW, drawH)
-                    }
-                    bmp.recycle()
                 }
                 require(doc.numberOfPages > 0) { "Could not decode any selected images." }
                 doc.save(output)
@@ -348,29 +489,79 @@ object PdfBoxProcessor {
         }
     }
 
+    /**
+     * Converts scanned pages directly into a PDF in a SINGLE encoding pass (no intermediate
+     * JPEG re-compression). Preserves full native cropped resolution up to [exportQuality.maxDimension]
+     * and embeds monochrome B&W scans losslessly when [exportQuality.losslessBw] is enabled.
+     */
     suspend fun scannedPagesToPdf(
         pages: List<ScannedPage>,
         pageSize: PdfPageSize,
         output: File,
         tempDir: File,
+        exportQuality: ExportQuality = ExportQuality.HIGH_QUALITY,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(pages.isNotEmpty()) { "Capture at least one page to create a PDF." }
+            output.parentFile?.mkdirs()
             tempDir.mkdirs()
-            val processedFiles = mutableListOf<File>()
-            try {
+            PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 pages.forEachIndexed { idx, scanned ->
-                    val bmp = ImageFilterPipeline.renderProcessedPage(scanned, maxDimension = 2000)
-                        ?: error("Failed to process scanned page ${idx + 1}.")
-                    val out = File(tempDir, "processed_scan_${idx}_${System.currentTimeMillis()}.jpg")
-                    ImageFilterPipeline.saveProcessedJpeg(bmp, out, quality = 88)
-                    bmp.recycle()
-                    processedFiles.add(out)
+                    val bmp = ImageFilterPipeline.renderProcessedPage(
+                        page = scanned,
+                        maxDimension = exportQuality.maxDimension,
+                    ) ?: error("Failed to process scanned page ${idx + 1}.")
+                    try {
+                        val pdImage = if (scanned.filter == ScanFilter.BLACK_AND_WHITE && exportQuality.losslessBw) {
+                            LosslessFactory.createFromImage(doc, bmp)
+                        } else {
+                            JPEGFactory.createFromImage(
+                                doc,
+                                bmp,
+                                (exportQuality.jpegQuality / 100f).coerceIn(0.4f, 0.96f),
+                            )
+                        }
+                        addImagePageToDocument(doc, pdImage, bmp.width, bmp.height, pageSize)
+                    } finally {
+                        bmp.recycle()
+                    }
                 }
-                imagesToPdf(processedFiles, pageSize, output).getOrThrow()
-            } finally {
-                processedFiles.forEach { it.delete() }
+                require(doc.numberOfPages > 0) { "Could not encode any scanned pages." }
+                doc.save(output)
             }
+            output
+        }
+    }
+
+    private fun addImagePageToDocument(
+        doc: PDDocument,
+        pdImage: PDImageXObject,
+        imgW: Int,
+        imgH: Int,
+        pageSize: PdfPageSize,
+    ) {
+        val rect = when (pageSize) {
+            PdfPageSize.FIT -> PDRectangle(imgW.toFloat(), imgH.toFloat())
+            else -> {
+                val landscape = imgW > imgH
+                if (landscape) PDRectangle(pageSize.heightPt, pageSize.widthPt)
+                else PDRectangle(pageSize.widthPt, pageSize.heightPt)
+            }
+        }
+        val page = PDPage(rect)
+        doc.addPage(page)
+
+        val margin = if (pageSize == PdfPageSize.FIT) 0f else 18f
+        val availW = max(1f, rect.width - margin * 2f)
+        val availH = max(1f, rect.height - margin * 2f)
+        val scale = min(availW / imgW.toFloat(), availH / imgH.toFloat())
+        val drawW = imgW * scale
+        val drawH = imgH * scale
+        val drawX = (rect.width - drawW) / 2f
+        val drawY = (rect.height - drawH) / 2f
+
+        PDPageContentStream(doc, page).use { cs ->
+            cs.drawImage(pdImage, drawX, drawY, drawW, drawH)
         }
     }
 
@@ -433,6 +624,8 @@ object PdfBoxProcessor {
                     val ph = box.height
                     val ox = box.lowerLeftX
                     val oy = box.lowerLeftY
+                    val rotation = ((page.rotation % 360) + 360) % 360
+                    val visualWidth = if (rotation == 90 || rotation == 270) ph else pw
 
                     PDPageContentStream(
                         doc,
@@ -444,7 +637,7 @@ object PdfBoxProcessor {
                         for (ann in pageAnnotations) {
                             when (ann) {
                                 is EditorAnnotation.HighlightRect -> {
-                                    val r = ann.rect.clamped()
+                                    val pr = visualToPdfRect(ann.rect.clamped(), ox, oy, pw, ph, rotation)
                                     val gs = PDExtendedGraphicsState().apply {
                                         nonStrokingAlphaConstant = ann.alpha
                                     }
@@ -452,11 +645,7 @@ object PdfBoxProcessor {
                                     cs.setGraphicsStateParameters(gs)
                                     val c = ann.colorArgb
                                     cs.setNonStrokingColor(Color.red(c), Color.green(c), Color.blue(c))
-                                    val x = ox + r.left * pw
-                                    val w = (r.right - r.left) * pw
-                                    val h = (r.bottom - r.top) * ph
-                                    val y = oy + (1f - r.bottom) * ph
-                                    cs.addRect(x, y, w, h)
+                                    cs.addRect(pr.lowerLeftX, pr.lowerLeftY, pr.width, pr.height)
                                     cs.fill()
                                     cs.restoreGraphicsState()
                                 }
@@ -465,25 +654,56 @@ object PdfBoxProcessor {
                                     cs.saveGraphicsState()
                                     val c = ann.colorArgb
                                     cs.setStrokingColor(Color.red(c), Color.green(c), Color.blue(c))
-                                    cs.setLineWidth(max(1f, ann.strokeWidthNorm * pw))
+                                    cs.setLineWidth(max(1f, ann.strokeWidthNorm * visualWidth))
                                     cs.setLineCapStyle(1)
                                     cs.setLineJoinStyle(1)
-                                    val first = ann.points.first()
-                                    cs.moveTo(ox + first.x * pw, oy + (1f - first.y) * ph)
+                                    val (fx, fy) = visualToPdfPoint(ann.points.first().x, ann.points.first().y, ox, oy, pw, ph, rotation)
+                                    cs.moveTo(fx, fy)
                                     for (pt in ann.points.drop(1)) {
-                                        cs.lineTo(ox + pt.x * pw, oy + (1f - pt.y) * ph)
+                                        val (lx, ly) = visualToPdfPoint(pt.x, pt.y, ox, oy, pw, ph, rotation)
+                                        cs.lineTo(lx, ly)
                                     }
                                     cs.stroke()
+                                    cs.restoreGraphicsState()
+                                }
+                                is EditorAnnotation.RedactionStroke -> {
+                                    if (ann.points.isEmpty()) continue
+                                    cs.saveGraphicsState()
+                                    val c = ann.colorArgb
+                                    val lineW = max(4f, ann.strokeWidthNorm * visualWidth)
+                                    if (ann.points.size == 1) {
+                                        val (cx, cy) = visualToPdfPoint(ann.points.first().x, ann.points.first().y, ox, oy, pw, ph, rotation)
+                                        cs.setNonStrokingColor(Color.red(c), Color.green(c), Color.blue(c))
+                                        cs.addRect(cx - lineW / 2f, cy - lineW / 2f, lineW, lineW)
+                                        cs.fill()
+                                    } else {
+                                        cs.setStrokingColor(Color.red(c), Color.green(c), Color.blue(c))
+                                        cs.setLineWidth(lineW)
+                                        cs.setLineCapStyle(1)
+                                        cs.setLineJoinStyle(1)
+                                        val (fx, fy) = visualToPdfPoint(ann.points.first().x, ann.points.first().y, ox, oy, pw, ph, rotation)
+                                        cs.moveTo(fx, fy)
+                                        for (pt in ann.points.drop(1)) {
+                                            val (lx, ly) = visualToPdfPoint(pt.x, pt.y, ox, oy, pw, ph, rotation)
+                                            cs.lineTo(lx, ly)
+                                        }
+                                        cs.stroke()
+                                    }
                                     cs.restoreGraphicsState()
                                 }
                                 is EditorAnnotation.TextNote -> {
                                     cs.saveGraphicsState()
                                     val c = ann.colorArgb
                                     cs.setNonStrokingColor(Color.red(c), Color.green(c), Color.blue(c))
+                                    val (tx, ty) = visualToPdfPoint(ann.xNorm, ann.yNorm, ox, oy, pw, ph, rotation)
+                                    val safeText = ann.text.filter { it.code in 32..126 }.ifEmpty { "Note" }
+                                    val matrix = Matrix.getTranslateInstance(tx, ty)
+                                    if (rotation != 0) {
+                                        matrix.concatenate(Matrix.getRotateInstance(Math.toRadians(rotation.toDouble()), 0f, 0f))
+                                    }
                                     cs.beginText()
                                     cs.setFont(PDType1Font.HELVETICA_BOLD, ann.fontSizePt)
-                                    cs.newLineAtOffset(ox + ann.xNorm * pw, oy + (1f - ann.yNorm) * ph)
-                                    val safeText = ann.text.filter { it.code in 32..126 }.ifEmpty { "Note" }
+                                    cs.setTextMatrix(matrix)
                                     cs.showText(safeText)
                                     cs.endText()
                                     cs.restoreGraphicsState()
@@ -492,14 +712,13 @@ object PdfBoxProcessor {
                                     val sigFile = File(ann.pngPath)
                                     if (!sigFile.exists()) continue
                                     val bmp = BitmapFactory.decodeFile(sigFile.absolutePath) ?: continue
-                                    val pdImg = LosslessFactory.createFromImage(doc, bmp)
-                                    val r = ann.rect.clamped()
-                                    val x = ox + r.left * pw
-                                    val w = (r.right - r.left) * pw
-                                    val h = (r.bottom - r.top) * ph
-                                    val y = oy + (1f - r.bottom) * ph
-                                    cs.drawImage(pdImg, x, y, w, h)
-                                    bmp.recycle()
+                                    try {
+                                        val pdImg = LosslessFactory.createFromImage(doc, bmp)
+                                        val pr = visualToPdfRect(ann.rect.clamped(), ox, oy, pw, ph, rotation)
+                                        cs.drawImage(pdImg, pr.lowerLeftX, pr.lowerLeftY, pr.width, pr.height)
+                                    } finally {
+                                        bmp.recycle()
+                                    }
                                 }
                             }
                         }

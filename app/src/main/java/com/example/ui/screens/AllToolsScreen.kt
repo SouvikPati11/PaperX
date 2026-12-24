@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
+import androidx.compose.material.icons.rounded.BrandingWatermark
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
@@ -79,9 +80,11 @@ fun AllToolsScreen(
     onEdit: () -> Unit,
     onSign: () -> Unit,
     onProtect: () -> Unit,
+    onWatermark: () -> Unit,
     isDark: Boolean = isSystemInDarkTheme(),
 ) {
     val tools = listOf(
+        ToolTileSpec("Scan to\nPDF", Icons.Rounded.DocumentScanner, TileCyanBg, TileCyanBgDark, TileCyanIcon, onScan),
         ToolTileSpec("Merge\nPDF", Icons.Rounded.Merge, TileRoseBg, TileRoseBgDark, TileRoseIcon, onMerge),
         ToolTileSpec("Split\nPDF", Icons.Rounded.ContentCut, TileBlueBg, TileBlueBgDark, TileBlueIcon, onSplit),
         ToolTileSpec("Compress\nPDF", Icons.Rounded.Compress, TileGreenBg, TileGreenBgDark, TileGreenIcon, onCompress),
@@ -90,8 +93,8 @@ fun AllToolsScreen(
         ToolTileSpec("Delete\nPages", Icons.Rounded.DeleteOutline, TileRoseBg, TileRoseBgDark, TileRoseIcon, onDeletePages),
         ToolTileSpec("Reorder\nPages", Icons.Rounded.AutoAwesomeMotion, TileMintBg, TileMintBgDark, TileMintIcon, onReorder),
         ToolTileSpec("Image\nto PDF", Icons.Rounded.Image, TileSkyBg, TileSkyBgDark, TileSkyIcon, onImageToPdf),
-        ToolTileSpec("Scan to\nPDF", Icons.Rounded.DocumentScanner, TileCyanBg, TileCyanBgDark, TileCyanIcon, onScan),
         ToolTileSpec("Edit\nPDF", Icons.Rounded.Edit, TileRoseBg, TileRoseBgDark, TileRoseIcon, onEdit),
+        ToolTileSpec("Watermark\nPDF", Icons.Rounded.BrandingWatermark, TileLavenderBg, TileLavenderBgDark, TileLavenderIcon, onWatermark),
         ToolTileSpec("Sign\nPDF", Icons.Rounded.Draw, TileBlueBg, TileBlueBgDark, TileBlueIcon, onSign),
         ToolTileSpec("Protect\nPDF", Icons.Rounded.Lock, TileAmberBg, TileAmberBgDark, TileAmberIcon, onProtect),
     )

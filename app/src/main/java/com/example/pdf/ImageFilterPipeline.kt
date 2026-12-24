@@ -17,7 +17,12 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 object ImageFilterPipeline {
-    fun decodeSampledBitmap(file: File, maxDimension: Int = 1800): Bitmap? {
+    /**
+     * Decodes [file] while preserving full native resolution whenever it fits within
+     * [maxDimension]. Only steps `inSampleSize` up when halving still retains at least
+     * [maxDimension] pixels on the longest edge, preventing blurry crops on high-res photos.
+     */
+    fun decodeSampledBitmap(file: File, maxDimension: Int = 4200): Bitmap? {
         if (!file.exists()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -25,16 +30,29 @@ object ImageFilterPipeline {
 
         var sampleSize = 1
         val largest = max(bounds.outWidth, bounds.outHeight)
-        while (largest / sampleSize > maxDimension) {
+        while ((largest / (sampleSize * 2)) >= maxDimension) {
             sampleSize *= 2
         }
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
+            inMutable = false
         }
         val raw = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
         val exifDegrees = readExifRotation(file)
-        return if (exifDegrees != 0) rotateBitmap(raw, exifDegrees, recycleSource = true) else raw
+        val oriented = if (exifDegrees != 0) rotateBitmap(raw, exifDegrees, recycleSource = true) else raw
+        // Only scale down softly if strictly exceeding maxDimension * 1.15f (keeps high detail while capping RAM)
+        val outMax = max(oriented.width, oriented.height)
+        return if (outMax > (maxDimension * 1.15f).roundToInt()) {
+            val scale = maxDimension.toFloat() / outMax.toFloat()
+            val tw = max(1, (oriented.width * scale).roundToInt())
+            val th = max(1, (oriented.height * scale).roundToInt())
+            val scaled = Bitmap.createScaledBitmap(oriented, tw, th, true)
+            if (scaled !== oriented) oriented.recycle()
+            scaled
+        } else {
+            oriented
+        }
     }
 
     private fun readExifRotation(file: File): Int = runCatching {
@@ -71,8 +89,8 @@ object ImageFilterPipeline {
     }
 
     /**
-     * Applies perspective rectification using the 4 normalized clockwise corners in [quad].
-     * Falls back gracefully to returning [source] if [quad] represents the full page or is invalid.
+     * Applies high-quality perspective rectification using the 4 normalized clockwise corners
+     * in [quad]. Preserves native cropped resolution and aspect ratio.
      */
     fun warpPerspective(
         source: Bitmap,
@@ -113,7 +131,7 @@ object ImageFilterPipeline {
         val result = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
         canvas.drawColor(Color.WHITE)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
         canvas.drawBitmap(source, matrix, paint)
         if (recycleSource && result !== source) source.recycle()
         return result

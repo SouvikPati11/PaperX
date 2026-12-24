@@ -135,12 +135,16 @@ fun SignaturesScreen(
     }
 
     if (showPad) {
-        SignaturePadDialog(
+        SignatureStudioDialog(
             savedSignatures = emptyList(),
             onDismiss = { showPad = false },
             onSelectSaved = {},
-            onSaveNew = { name, strokes ->
-                val bmp = renderSignatureBitmap(strokes, InkBlack.toArgb())
+            onSaveNew = { name, strokes, colorArgb, strokeWidthPx ->
+                val bmp = renderHighResSignatureBitmap(
+                    strokes = strokes,
+                    colorArgb = colorArgb,
+                    strokeWidthPx = strokeWidthPx,
+                )
                 val file = File(repository.signaturesDir, "sig_${System.currentTimeMillis()}.png")
                 PdfBoxProcessor.writeBitmapAsPng(bmp, file)
                 bmp.recycle()

@@ -17,9 +17,9 @@ enum class AppThemeMode(val label: String) {
 }
 
 enum class CompressionLevel(val label: String, val jpegQuality: Int, val maxDimension: Int, val description: String) {
-    LOW("Low", 82, 2200, "Sharpest quality, moderate reduction"),
-    MEDIUM("Medium", 60, 1600, "Balanced quality and file size"),
-    HIGH("High", 38, 1150, "Smallest size, ideal for sharing"),
+    LOW("High Quality", 86, 2600, "Minimal quality loss, gentle size reduction"),
+    MEDIUM("Balanced", 66, 1800, "Good visual clarity and smaller file size"),
+    HIGH("Smaller File", 42, 1200, "Smallest file size, reduces image resolution"),
 }
 
 enum class PdfPageSize(val label: String, val widthPt: Float, val heightPt: Float) {

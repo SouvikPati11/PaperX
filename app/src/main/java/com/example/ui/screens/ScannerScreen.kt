@@ -16,6 +16,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.fadeIn
@@ -104,6 +106,7 @@ import com.example.data.prefs.PdfPageSize
 import com.example.data.repo.DocumentRepository
 import com.example.pdf.DocumentEdgeDetector
 import com.example.pdf.DocumentQuad
+import com.example.pdf.ExportQuality
 import com.example.pdf.ImageFilterPipeline
 import com.example.pdf.NormalizedRect
 import com.example.pdf.PdfBoxProcessor
@@ -155,6 +158,7 @@ fun ScannerScreen(
 
     val pages = remember { mutableStateListOf<ScannedPage>() }
     var activeFilter by remember { mutableStateOf(ScanFilter.ORIGINAL) }
+    var exportQuality by remember { mutableStateOf(ExportQuality.HIGH_QUALITY) }
     var mode by remember { mutableStateOf(ScannerMode.CAPTURE) }
     var reviewIndex by remember { mutableIntStateOf(0) }
     var activeToolTab by remember { mutableStateOf(ReviewToolTab.FILTERS) }
@@ -176,21 +180,25 @@ fun ScannerScreen(
             onPostMessage("Capture or import at least one page first.")
         } else {
             scope.launch {
-                onSetBusy("Saving scanned PDF (${snapshot.size} ${if (snapshot.size == 1) "page" else "pages"})…")
-                val out = repository.allocateOutputFile("Scan_${System.currentTimeMillis() / 1000}.pdf")
+                onSetBusy("Saving ${exportQuality.label} PDF (${snapshot.size} ${if (snapshot.size == 1) "page" else "pages"})…")
+                val defaultName = repository.generateDefaultPdfName("PaperX_Scan")
+                val out = repository.allocateOutputFile(defaultName)
                 val res = PdfBoxProcessor.scannedPagesToPdf(
                     pages = snapshot,
                     pageSize = defaultPageSize,
                     output = out,
                     tempDir = repository.tempDir,
+                    exportQuality = exportQuality,
                 )
                 onSetBusy(null)
                 res.onSuccess { file ->
                     val saved = repository.registerFile(file, file.name, openNow = true)
+                    // Only remove original high-res capture files after final PDF export succeeds
+                    repository.cleanupScanFiles(snapshot.map { it.originalPath })
                     onComplete(
                         OperationFeedback(
                             title = "Scan Saved as PDF!",
-                            summary = "${saved.displayName} • ${saved.pageCount} ${if (saved.pageCount == 1) "page" else "pages"} • ${FormatUtils.formatFileSize(saved.sizeBytes)}",
+                            summary = "${saved.displayName} • ${saved.pageCount} ${if (saved.pageCount == 1) "page" else "pages"} • ${exportQuality.label} • ${FormatUtils.formatFileSize(saved.sizeBytes)}",
                             document = saved,
                         ),
                     )
@@ -595,6 +603,46 @@ fun ScannerScreen(
                     }
                 }
 
+                // Export Quality Selector Row (High Quality default)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF141414))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Quality",
+                        color = Color(0xFFBBBBBB),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(end = 2.dp),
+                    )
+                    ExportQuality.entries.forEach { q ->
+                        val active = exportQuality == q
+                        Surface(
+                            color = if (active) PaperXRed else Color(0xFF232323),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { exportQuality = q }
+                                .testTag("scan_quality_${q.name.lowercase()}"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                Text(
+                                    text = q.label,
+                                    color = PaperXWhite,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Bottom Primary Actions (+ Add Page / Save PDF)
                 Row(
                     modifier = Modifier
@@ -689,8 +737,13 @@ fun ScannerScreen(
                                     val preview = Preview.Builder().build().also {
                                         it.surfaceProvider = previewView.surfaceProvider
                                     }
+                                    val resSelector = ResolutionSelector.Builder()
+                                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                                        .build()
                                     val capture = ImageCapture.Builder()
-                                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                                        .setResolutionSelector(resSelector)
+                                        .setJpegQuality(96)
                                         .build()
                                     imageCapture = capture
                                     val selector = if (useBackCamera) CameraSelector.DEFAULT_BACK_CAMERA

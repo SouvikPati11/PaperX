@@ -59,7 +59,6 @@ import com.example.data.model.PdfDocumentEntity
 import com.example.data.prefs.AppThemeMode
 import com.example.ui.FileFilterTab
 import com.example.ui.PaperXViewModel
-import com.example.ui.components.OperationResultDialog
 import com.example.ui.components.ProcessingDialog
 import com.example.ui.navigation.PaperXRoutes
 import com.example.ui.screens.AllToolsScreen
@@ -73,6 +72,7 @@ import com.example.ui.screens.OpenSourceLicensesScreen
 import com.example.ui.screens.PageOrganizerMode
 import com.example.ui.screens.PageOrganizerScreen
 import com.example.ui.screens.PdfEditorScreen
+import com.example.ui.screens.PdfPreviewSaveScreen
 import com.example.ui.screens.PdfReaderScreen
 import com.example.ui.screens.PrivacyPolicyScreen
 import com.example.ui.screens.ProtectPdfScreen
@@ -81,6 +81,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SignaturesScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.SplitToolScreen
+import com.example.ui.screens.WatermarkScreen
 import com.example.ui.theme.PaperXRed
 import com.example.ui.theme.PaperXTheme
 import com.example.util.ShareExportUtils
@@ -337,6 +338,7 @@ private fun PaperXRoot(
                                 onEdit = pickOrImportForEditor,
                                 onSign = { navController.navigate(PaperXRoutes.SIGNATURES) },
                                 onProtect = { navController.navigate(PaperXRoutes.protect()) },
+                                onWatermark = { navController.navigate(PaperXRoutes.watermark()) },
                                 isDark = darkTheme,
                             )
                         }
@@ -429,7 +431,9 @@ private fun PaperXRoot(
                                 readerDarkMode = prefs.readerDarkMode,
                                 onToggleReaderDarkMode = { vm.setReaderDarkMode(!prefs.readerDarkMode) },
                                 onBack = { navController.popBackStack() },
-                                onEdit = { navController.navigate(PaperXRoutes.editor(it)) },
+                                onEdit = { id, page -> navController.navigate(PaperXRoutes.editor(id, page)) },
+                                onOrganize = { id -> navController.navigate(PaperXRoutes.pageOrganizer("reorder", id)) },
+                                onWatermark = { id -> navController.navigate(PaperXRoutes.watermark(id)) },
                                 onExport = exportDoc,
                                 onPostMessage = vm::postMessage,
                             )
@@ -437,12 +441,60 @@ private fun PaperXRoot(
 
                         composable(
                             route = PaperXRoutes.EDITOR,
-                            arguments = listOf(navArgument("docId") { type = NavType.LongType }),
+                            arguments = listOf(
+                                navArgument("docId") { type = NavType.LongType },
+                                navArgument("page") { type = NavType.IntType; defaultValue = 0 },
+                            ),
                         ) { entry ->
                             val docId = entry.arguments?.getLong("docId") ?: -1L
+                            val initialPage = entry.arguments?.getInt("page") ?: 0
                             PdfEditorScreen(
                                 docId = docId,
+                                initialPage = initialPage,
                                 repository = vm.repository,
+                                onSetBusy = vm::setBusy,
+                                onComplete = vm::showFeedback,
+                                onPostMessage = vm::postMessage,
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
+
+                        composable(
+                            route = PaperXRoutes.PREVIEW_SAVE,
+                            arguments = listOf(
+                                navArgument("docId") { type = NavType.LongType },
+                                navArgument("unsaved") { type = NavType.BoolType; defaultValue = true },
+                            ),
+                        ) { entry ->
+                            val docId = entry.arguments?.getLong("docId") ?: -1L
+                            val unsaved = entry.arguments?.getBoolean("unsaved") ?: true
+                            PdfPreviewSaveScreen(
+                                docId = docId,
+                                initiallyUnsaved = unsaved,
+                                repository = vm.repository,
+                                onSetBusy = vm::setBusy,
+                                onPostMessage = vm::postMessage,
+                                onOpenReader = { id ->
+                                    navController.navigate(PaperXRoutes.reader(id)) {
+                                        popUpTo(PaperXRoutes.previewSave(docId, unsaved)) { inclusive = true }
+                                    }
+                                },
+                                onEditPage = { id, page -> navController.navigate(PaperXRoutes.editor(id, page)) },
+                                onOrganize = { id -> navController.navigate(PaperXRoutes.pageOrganizer("reorder", id)) },
+                                onWatermark = { id -> navController.navigate(PaperXRoutes.watermark(id)) },
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
+
+                        composable(
+                            route = PaperXRoutes.WATERMARK,
+                            arguments = listOf(navArgument("docId") { type = NavType.LongType; defaultValue = -1L }),
+                        ) { entry ->
+                            WatermarkScreen(
+                                preselectedDocId = entry.arguments?.getLong("docId") ?: -1L,
+                                availableDocs = allDocs,
+                                repository = vm.repository,
+                                onImportPdf = { importPdfOnly.launch(arrayOf("application/pdf")) },
                                 onSetBusy = vm::setBusy,
                                 onComplete = vm::showFeedback,
                                 onPostMessage = vm::postMessage,
@@ -582,23 +634,11 @@ private fun PaperXRoot(
 
     busyMessage?.let { ProcessingDialog(it) }
 
-    operationFeedback?.let { feedback ->
-        OperationResultDialog(
-            title = feedback.title,
-            summary = feedback.summary,
-            onOpen = {
-                vm.dismissFeedback()
-                navController.navigate(PaperXRoutes.reader(feedback.document.id))
-            },
-            onShare = {
-                ShareExportUtils.sharePdf(context, File(feedback.document.filePath), feedback.document.displayName)
-            },
-            onSaveAs = {
-                exportPendingFile = File(feedback.document.filePath)
-                saveAsLauncher.launch(feedback.document.displayName)
-            },
-            onDismiss = vm::dismissFeedback,
-        )
+    LaunchedEffect(operationFeedback) {
+        operationFeedback?.let { feedback ->
+            vm.dismissFeedback()
+            navController.navigate(PaperXRoutes.previewSave(feedback.document.id, unsaved = true))
+        }
     }
 
     showDocPickerSheet?.let { onSelected ->

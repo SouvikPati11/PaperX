@@ -173,12 +173,27 @@ fun HomeScreen(
                 }
             }
 
-            // 2×4 Compact Pastel Tool Grid (76dp height = ~27% shorter than original 104dp)
+            // 2×4 Compact Pastel Tool Grid (76dp height) — Scan to PDF in #1 prominent position
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    PastelToolCard(
+                        title = "Scan to PDF",
+                        icon = Icons.Rounded.DocumentScanner,
+                        backgroundColor = if (isDark) TileCyanBgDark else TileCyanBg,
+                        iconTint = PaperXRed,
+                        onClick = onScan,
+                        height = 76.dp,
+                        iconSize = 28.dp,
+                        verticalPadding = 6.dp,
+                        labelGap = 4.dp,
+                        cornerRadius = 14.dp,
+                        border = androidx.compose.foundation.BorderStroke(1.5.dp, PaperXRed.copy(alpha = 0.7f)),
+                        tag = "tool_scan_to_pdf",
+                        modifier = Modifier.weight(1f),
+                    )
                     PastelToolCard(
                         title = "Read PDF",
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
@@ -193,6 +208,13 @@ fun HomeScreen(
                         tag = "tool_read_pdf",
                         modifier = Modifier.weight(1f),
                     )
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     PastelToolCard(
                         title = "Merge PDF",
                         icon = Icons.Rounded.Merge,
@@ -207,13 +229,6 @@ fun HomeScreen(
                         tag = "tool_merge_pdf",
                         modifier = Modifier.weight(1f),
                     )
-                }
-            }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
                     PastelToolCard(
                         title = "Split PDF",
                         icon = Icons.AutoMirrored.Rounded.CallSplit,
@@ -228,6 +243,13 @@ fun HomeScreen(
                         tag = "tool_split_pdf",
                         modifier = Modifier.weight(1f),
                     )
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     PastelToolCard(
                         title = "Compress PDF",
                         icon = Icons.Rounded.Compress,
@@ -242,13 +264,6 @@ fun HomeScreen(
                         tag = "tool_compress_pdf",
                         modifier = Modifier.weight(1f),
                     )
-                }
-            }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
                     PastelToolCard(
                         title = "Image to PDF",
                         icon = Icons.Rounded.Image,
@@ -261,20 +276,6 @@ fun HomeScreen(
                         labelGap = 4.dp,
                         cornerRadius = 14.dp,
                         tag = "tool_image_to_pdf",
-                        modifier = Modifier.weight(1f),
-                    )
-                    PastelToolCard(
-                        title = "Scan to PDF",
-                        icon = Icons.Rounded.DocumentScanner,
-                        backgroundColor = if (isDark) TileCyanBgDark else TileCyanBg,
-                        iconTint = TileCyanIcon,
-                        onClick = onScan,
-                        height = 76.dp,
-                        iconSize = 26.dp,
-                        verticalPadding = 6.dp,
-                        labelGap = 4.dp,
-                        cornerRadius = 14.dp,
-                        tag = "tool_scan_to_pdf",
                         modifier = Modifier.weight(1f),
                     )
                 }

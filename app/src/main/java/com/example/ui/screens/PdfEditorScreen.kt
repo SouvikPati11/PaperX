@@ -50,6 +50,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +90,7 @@ import com.example.data.model.SavedSignatureEntity
 import com.example.data.repo.DocumentRepository
 import com.example.pdf.EditorAnnotation
 import com.example.pdf.EditorTool
+import com.example.pdf.EraseMode
 import com.example.pdf.InkSwatch
 import com.example.pdf.NativePdfRenderer
 import com.example.pdf.NormalizedPoint
@@ -112,9 +116,73 @@ private val EditorSwatches = listOf(
     InkSwatch("Black", InkBlack, InkBlack.toArgb()),
 )
 
+private sealed class EditorHistoryAction {
+    data class Added(val annotation: EditorAnnotation) : EditorHistoryAction()
+    data class Removed(val annotation: EditorAnnotation, val index: Int) : EditorHistoryAction()
+}
+
+private fun distToSegmentSq(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+    val dx = bx - ax
+    val dy = by - ay
+    val lenSq = dx * dx + dy * dy
+    if (lenSq <= 0.000001f) {
+        val ex = px - ax
+        val ey = py - ay
+        return ex * ex + ey * ey
+    }
+    val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0f, 1f)
+    val ex = px - (ax + t * dx)
+    val ey = py - (ay + t * dy)
+    return ex * ex + ey * ey
+}
+
+private fun hitsAnnotation(ann: EditorAnnotation, pt: NormalizedPoint, radiusNorm: Float): Boolean {
+    val rSq = radiusNorm * radiusNorm
+    return when (ann) {
+        is EditorAnnotation.HighlightRect -> {
+            pt.x >= ann.rect.left - radiusNorm && pt.x <= ann.rect.right + radiusNorm &&
+                pt.y >= ann.rect.top - radiusNorm && pt.y <= ann.rect.bottom + radiusNorm
+        }
+        is EditorAnnotation.SignatureStamp -> {
+            pt.x >= ann.rect.left - radiusNorm && pt.x <= ann.rect.right + radiusNorm &&
+                pt.y >= ann.rect.top - radiusNorm && pt.y <= ann.rect.bottom + radiusNorm
+        }
+        is EditorAnnotation.TextNote -> {
+            val dx = pt.x - ann.xNorm
+            val dy = pt.y - ann.yNorm
+            (dx * dx + dy * dy) <= (radiusNorm + 0.05f) * (radiusNorm + 0.05f)
+        }
+        is EditorAnnotation.FreehandStroke -> {
+            val pts = ann.points
+            if (pts.isEmpty()) false
+            else if (pts.size == 1) {
+                val dx = pt.x - pts[0].x
+                val dy = pt.y - pts[0].y
+                dx * dx + dy * dy <= rSq
+            } else {
+                pts.zipWithNext().any { (a, b) -> distToSegmentSq(pt.x, pt.y, a.x, a.y, b.x, b.y) <= rSq }
+            }
+        }
+        is EditorAnnotation.RedactionStroke -> {
+            val pts = ann.points
+            val hitR = radiusNorm + ann.strokeWidthNorm * 0.5f
+            val hitRSq = hitR * hitR
+            if (pts.isEmpty()) false
+            else if (pts.size == 1) {
+                val dx = pt.x - pts[0].x
+                val dy = pt.y - pts[0].y
+                dx * dx + dy * dy <= hitRSq
+            } else {
+                pts.zipWithNext().any { (a, b) -> distToSegmentSq(pt.x, pt.y, a.x, a.y, b.x, b.y) <= hitRSq }
+            }
+        }
+    }
+}
+
 @Composable
 fun PdfEditorScreen(
     docId: Long,
+    initialPage: Int = 0,
     repository: DocumentRepository,
     onSetBusy: (String?) -> Unit,
     onComplete: (OperationFeedback) -> Unit,
@@ -127,15 +195,19 @@ fun PdfEditorScreen(
     var doc by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var renderer by remember { mutableStateOf<NativePdfRenderer?>(null) }
     var pageCount by remember { mutableIntStateOf(0) }
-    var currentPage by remember { mutableIntStateOf(0) }
+    var currentPage by remember(initialPage) { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
     var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
     var activeTool by remember { mutableStateOf(EditorTool.HIGHLIGHT) }
     var activeSwatch by remember { mutableStateOf(EditorSwatches.first()) }
+    var eraseMode by remember { mutableStateOf(EraseMode.ANNOTATIONS) }
+    var eraserSizeNorm by remember { mutableFloatStateOf(0.045f) }
+    var eraserCursor by remember { mutableStateOf<NormalizedPoint?>(null) }
 
     val annotations = remember { mutableStateListOf<EditorAnnotation>() }
-    val redoStack = remember { mutableStateListOf<EditorAnnotation>() }
+    val undoStack = remember { mutableStateListOf<EditorHistoryAction>() }
+    val redoStack = remember { mutableStateListOf<EditorHistoryAction>() }
 
     // Active drag gesture preview state
     var liveStart by remember { mutableStateOf<NormalizedPoint?>(null) }
@@ -166,6 +238,7 @@ fun PdfEditorScreen(
         } else {
             renderer = r
             pageCount = r.pageCount
+            currentPage = currentPage.coerceIn(0, (r.pageCount - 1).coerceAtLeast(0))
         }
     }
 
@@ -199,11 +272,16 @@ fun PdfEditorScreen(
             actions = {
                 IconButton(
                     onClick = {
-                        if (annotations.isNotEmpty()) {
-                            redoStack.add(annotations.removeAt(annotations.lastIndex))
+                        if (undoStack.isNotEmpty()) {
+                            val action = undoStack.removeAt(undoStack.lastIndex)
+                            when (action) {
+                                is EditorHistoryAction.Added -> annotations.remove(action.annotation)
+                                is EditorHistoryAction.Removed -> annotations.add(action.index.coerceIn(0, annotations.size), action.annotation)
+                            }
+                            redoStack.add(action)
                         }
                     },
-                    enabled = annotations.isNotEmpty(),
+                    enabled = undoStack.isNotEmpty(),
                     modifier = Modifier.testTag("editor_undo_btn"),
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo", tint = PaperXWhite)
@@ -211,7 +289,12 @@ fun PdfEditorScreen(
                 IconButton(
                     onClick = {
                         if (redoStack.isNotEmpty()) {
-                            annotations.add(redoStack.removeAt(redoStack.lastIndex))
+                            val action = redoStack.removeAt(redoStack.lastIndex)
+                            when (action) {
+                                is EditorHistoryAction.Added -> annotations.add(action.annotation)
+                                is EditorHistoryAction.Removed -> annotations.remove(action.annotation)
+                            }
+                            undoStack.add(action)
                         }
                     },
                     enabled = redoStack.isNotEmpty(),
@@ -278,37 +361,78 @@ fun PdfEditorScreen(
                             .fillMaxSize()
                             .shadow(6.dp, RoundedCornerShape(6.dp))
                             .background(Color.White)
-                            .pointerInput(activeTool, activeSwatch, currentPage) {
+                            .pointerInput(activeTool, activeSwatch, currentPage, eraseMode, eraserSizeNorm) {
                                 detectTapGestures { offset ->
-                                    val nx = (offset.x / size.width).coerceIn(0f, 1f)
-                                    val ny = (offset.y / size.height).coerceIn(0f, 1f)
+                                    val pt = NormalizedPoint(
+                                        (offset.x / size.width).coerceIn(0f, 1f),
+                                        (offset.y / size.height).coerceIn(0f, 1f),
+                                    )
                                     when (activeTool) {
-                                        EditorTool.TEXT -> pendingTextPoint = NormalizedPoint(nx, ny)
+                                        EditorTool.TEXT -> pendingTextPoint = pt
                                         EditorTool.SIGNATURE -> {
-                                            pendingSignaturePoint = NormalizedPoint(nx, ny)
+                                            pendingSignaturePoint = pt
                                             showSignatureSheet = true
                                         }
                                         EditorTool.ERASER -> {
-                                            val hit = pageAnnotations.lastOrNull()
-                                            if (hit != null) annotations.remove(hit)
+                                            if (eraseMode == EraseMode.ANNOTATIONS) {
+                                                val idx = annotations.indexOfLast {
+                                                    it.pageIndex == currentPage && hitsAnnotation(it, pt, eraserSizeNorm)
+                                                }
+                                                if (idx >= 0) {
+                                                    val removed = annotations.removeAt(idx)
+                                                    undoStack.add(EditorHistoryAction.Removed(removed, idx))
+                                                    redoStack.clear()
+                                                }
+                                            } else {
+                                                val redaction = EditorAnnotation.RedactionStroke(
+                                                    id = System.nanoTime(),
+                                                    pageIndex = currentPage,
+                                                    points = listOf(pt),
+                                                    colorArgb = android.graphics.Color.WHITE,
+                                                    strokeWidthNorm = eraserSizeNorm * 2f,
+                                                )
+                                                annotations.add(redaction)
+                                                undoStack.add(EditorHistoryAction.Added(redaction))
+                                                redoStack.clear()
+                                            }
                                         }
                                         else -> Unit
                                     }
                                 }
                             }
-                            .pointerInput(activeTool, activeSwatch, currentPage) {
+                            .pointerInput(activeTool, activeSwatch, currentPage, eraseMode, eraserSizeNorm) {
                                 detectDragGestures(
                                     onDragStart = { start ->
                                         val pt = NormalizedPoint(
                                             (start.x / size.width).coerceIn(0f, 1f),
                                             (start.y / size.height).coerceIn(0f, 1f),
                                         )
-                                        if (activeTool == EditorTool.HIGHLIGHT) {
-                                            liveStart = pt
-                                            liveEnd = pt
-                                        } else if (activeTool == EditorTool.DRAW) {
-                                            liveStroke.clear()
-                                            liveStroke.add(pt)
+                                        when (activeTool) {
+                                            EditorTool.HIGHLIGHT -> {
+                                                liveStart = pt
+                                                liveEnd = pt
+                                            }
+                                            EditorTool.DRAW -> {
+                                                liveStroke.clear()
+                                                liveStroke.add(pt)
+                                            }
+                                            EditorTool.ERASER -> {
+                                                eraserCursor = pt
+                                                if (eraseMode == EraseMode.ANNOTATIONS) {
+                                                    val idx = annotations.indexOfLast {
+                                                        it.pageIndex == currentPage && hitsAnnotation(it, pt, eraserSizeNorm)
+                                                    }
+                                                    if (idx >= 0) {
+                                                        val removed = annotations.removeAt(idx)
+                                                        undoStack.add(EditorHistoryAction.Removed(removed, idx))
+                                                        redoStack.clear()
+                                                    }
+                                                } else {
+                                                    liveStroke.clear()
+                                                    liveStroke.add(pt)
+                                                }
+                                            }
+                                            else -> Unit
                                         }
                                     },
                                     onDrag = { change, _ ->
@@ -317,11 +441,32 @@ fun PdfEditorScreen(
                                             (change.position.x / size.width).coerceIn(0f, 1f),
                                             (change.position.y / size.height).coerceIn(0f, 1f),
                                         )
-                                        if (activeTool == EditorTool.HIGHLIGHT) {
-                                            liveEnd = pt
-                                        } else if (activeTool == EditorTool.DRAW) {
-                                            liveStroke.add(pt)
+                                        when (activeTool) {
+                                            EditorTool.HIGHLIGHT -> liveEnd = pt
+                                            EditorTool.DRAW -> liveStroke.add(pt)
+                                            EditorTool.ERASER -> {
+                                                eraserCursor = pt
+                                                if (eraseMode == EraseMode.ANNOTATIONS) {
+                                                    val idx = annotations.indexOfLast {
+                                                        it.pageIndex == currentPage && hitsAnnotation(it, pt, eraserSizeNorm)
+                                                    }
+                                                    if (idx >= 0) {
+                                                        val removed = annotations.removeAt(idx)
+                                                        undoStack.add(EditorHistoryAction.Removed(removed, idx))
+                                                        redoStack.clear()
+                                                    }
+                                                } else {
+                                                    liveStroke.add(pt)
+                                                }
+                                            }
+                                            else -> Unit
                                         }
+                                    },
+                                    onDragCancel = {
+                                        liveStart = null
+                                        liveEnd = null
+                                        liveStroke.clear()
+                                        eraserCursor = null
                                     },
                                     onDragEnd = {
                                         if (activeTool == EditorTool.HIGHLIGHT && liveStart != null && liveEnd != null) {
@@ -333,29 +478,41 @@ fun PdfEditorScreen(
                                                 maxOf(a.x, b.x),
                                                 maxOf(a.y, b.y),
                                             ).clamped()
-                                            annotations.add(
-                                                EditorAnnotation.HighlightRect(
-                                                    id = System.nanoTime(),
-                                                    pageIndex = currentPage,
-                                                    rect = rect,
-                                                    colorArgb = activeSwatch.argb,
-                                                ),
+                                            val ann = EditorAnnotation.HighlightRect(
+                                                id = System.nanoTime(),
+                                                pageIndex = currentPage,
+                                                rect = rect,
+                                                colorArgb = activeSwatch.argb,
                                             )
+                                            annotations.add(ann)
+                                            undoStack.add(EditorHistoryAction.Added(ann))
                                             redoStack.clear()
                                         } else if (activeTool == EditorTool.DRAW && liveStroke.size >= 2) {
-                                            annotations.add(
-                                                EditorAnnotation.FreehandStroke(
-                                                    id = System.nanoTime(),
-                                                    pageIndex = currentPage,
-                                                    points = liveStroke.toList(),
-                                                    colorArgb = activeSwatch.argb,
-                                                ),
+                                            val ann = EditorAnnotation.FreehandStroke(
+                                                id = System.nanoTime(),
+                                                pageIndex = currentPage,
+                                                points = liveStroke.toList(),
+                                                colorArgb = activeSwatch.argb,
                                             )
+                                            annotations.add(ann)
+                                            undoStack.add(EditorHistoryAction.Added(ann))
+                                            redoStack.clear()
+                                        } else if (activeTool == EditorTool.ERASER && eraseMode == EraseMode.REDACT && liveStroke.isNotEmpty()) {
+                                            val ann = EditorAnnotation.RedactionStroke(
+                                                id = System.nanoTime(),
+                                                pageIndex = currentPage,
+                                                points = liveStroke.toList(),
+                                                colorArgb = android.graphics.Color.WHITE,
+                                                strokeWidthNorm = eraserSizeNorm * 2f,
+                                            )
+                                            annotations.add(ann)
+                                            undoStack.add(EditorHistoryAction.Added(ann))
                                             redoStack.clear()
                                         }
                                         liveStart = null
                                         liveEnd = null
                                         liveStroke.clear()
+                                        eraserCursor = null
                                     },
                                 )
                             },
@@ -391,6 +548,25 @@ fun PdfEditorScreen(
                                                 path = path,
                                                 color = Color(ann.colorArgb),
                                                 style = Stroke(width = maxOf(3f, ann.strokeWidthNorm * w), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                            )
+                                        }
+                                    }
+                                    is EditorAnnotation.RedactionStroke -> {
+                                        if (ann.points.size == 1) {
+                                            drawCircle(
+                                                color = Color(ann.colorArgb),
+                                                radius = maxOf(6f, ann.strokeWidthNorm * w * 0.5f),
+                                                center = Offset(ann.points.first().x * w, ann.points.first().y * h),
+                                            )
+                                        } else if (ann.points.size >= 2) {
+                                            val path = Path().apply {
+                                                moveTo(ann.points.first().x * w, ann.points.first().y * h)
+                                                ann.points.drop(1).forEach { lineTo(it.x * w, it.y * h) }
+                                            }
+                                            drawPath(
+                                                path = path,
+                                                color = Color(ann.colorArgb),
+                                                style = Stroke(width = maxOf(8f, ann.strokeWidthNorm * w), cap = StrokeCap.Round, join = StrokeJoin.Round),
                                             )
                                         }
                                     }
@@ -430,11 +606,37 @@ fun PdfEditorScreen(
                                     moveTo(liveStroke.first().x * w, liveStroke.first().y * h)
                                     liveStroke.drop(1).forEach { lineTo(it.x * w, it.y * h) }
                                 }
-                                drawPath(
-                                    path = path,
-                                    color = activeSwatch.color,
-                                    style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                                )
+                                if (activeTool == EditorTool.ERASER && eraseMode == EraseMode.REDACT) {
+                                    drawPath(
+                                        path = path,
+                                        color = Color.White,
+                                        style = Stroke(width = eraserSizeNorm * 2f * w, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                    )
+                                } else {
+                                    drawPath(
+                                        path = path,
+                                        color = activeSwatch.color,
+                                        style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                    )
+                                }
+                            }
+                            // Live circular eraser area cursor preview
+                            eraserCursor?.let { cur ->
+                                if (activeTool == EditorTool.ERASER) {
+                                    val radiusPx = eraserSizeNorm * w
+                                    val center = Offset(cur.x * w, cur.y * h)
+                                    drawCircle(
+                                        color = if (eraseMode == EraseMode.ANNOTATIONS) PaperXRed.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.65f),
+                                        radius = radiusPx,
+                                        center = center,
+                                    )
+                                    drawCircle(
+                                        color = PaperXRed,
+                                        radius = radiusPx,
+                                        center = center,
+                                        style = Stroke(width = 3f),
+                                    )
+                                }
                             }
                         }
 
@@ -524,28 +726,89 @@ fun PdfEditorScreen(
                     }
                     EditorToolBtn(Icons.Rounded.AutoFixOff, "Erase", activeTool == EditorTool.ERASER) { activeTool = EditorTool.ERASER }
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    EditorSwatches.forEach { swatch ->
-                        val selected = swatch.name == activeSwatch.name
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(swatch.color)
-                                .border(
-                                    width = if (selected) 3.dp else 1.dp,
-                                    color = if (selected) PaperXRed else Color.Gray.copy(alpha = 0.4f),
-                                    shape = CircleShape,
-                                )
-                                .clickable { activeSwatch = swatch },
+                if (activeTool == EditorTool.ERASER) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            EraseMode.entries.forEach { m ->
+                                val selected = eraseMode == m
+                                Surface(
+                                    color = if (selected) PaperXRed else MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { eraseMode = m }
+                                        .testTag("editor_erase_mode_${m.name.lowercase()}"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = m.label,
+                                            color = if (selected) PaperXWhite else MaterialTheme.colorScheme.onSurface,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Size", style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(42.dp))
+                            Slider(
+                                value = eraserSizeNorm,
+                                onValueChange = { eraserSizeNorm = it },
+                                valueRange = 0.02f..0.09f,
+                                colors = SliderDefaults.colors(thumbColor = PaperXRed, activeTrackColor = PaperXRed),
+                                modifier = Modifier.weight(1f).testTag("editor_eraser_size_slider"),
+                            )
+                        }
+                        Text(
+                            text = if (eraseMode == EraseMode.ANNOTATIONS) {
+                                "Tap or drag over highlights, drawings, notes, or signatures to remove them."
+                            } else {
+                                "Covers content visually with opaque white ink — does not strip underlying PDF text bytes."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        EditorSwatches.forEach { swatch ->
+                            val selected = swatch.name == activeSwatch.name
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        width = if (selected) 3.dp else 1.dp,
+                                        color = if (selected) PaperXRed else Color.Gray.copy(alpha = 0.4f),
+                                        shape = CircleShape,
+                                    )
+                                    .clickable { activeSwatch = swatch }
+                                    .padding(7.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch.color),
+                            )
+                        }
                     }
                 }
             }
@@ -570,16 +833,16 @@ fun PdfEditorScreen(
                 Button(
                     onClick = {
                         if (noteText.isNotBlank()) {
-                            annotations.add(
-                                EditorAnnotation.TextNote(
-                                    id = System.nanoTime(),
-                                    pageIndex = currentPage,
-                                    xNorm = pt.x,
-                                    yNorm = pt.y,
-                                    text = noteText.trim(),
-                                    colorArgb = activeSwatch.argb,
-                                ),
+                            val ann = EditorAnnotation.TextNote(
+                                id = System.nanoTime(),
+                                pageIndex = currentPage,
+                                xNorm = pt.x,
+                                yNorm = pt.y,
+                                text = noteText.trim(),
+                                colorArgb = activeSwatch.argb,
                             )
+                            annotations.add(ann)
+                            undoStack.add(EditorHistoryAction.Added(ann))
                             redoStack.clear()
                         }
                         pendingTextPoint = null
@@ -592,9 +855,9 @@ fun PdfEditorScreen(
     }
 
     if (showSignatureSheet) {
-        SignaturePadDialog(
+        SignatureStudioDialog(
             savedSignatures = savedSignatures,
-            inkColor = if (activeSwatch.color == InkYellow) InkBlack else activeSwatch.color,
+            initialColor = if (activeSwatch.color == InkYellow) InkBlack else activeSwatch.color,
             onDismiss = { showSignatureSheet = false },
             onSelectSaved = { sig ->
                 val anchor = pendingSignaturePoint ?: NormalizedPoint(0.28f, 0.72f)
@@ -604,19 +867,23 @@ fun PdfEditorScreen(
                     right = (anchor.x + 0.38f).coerceAtMost(0.95f),
                     bottom = (anchor.y + 0.14f).coerceAtMost(0.95f),
                 )
-                annotations.add(
-                    EditorAnnotation.SignatureStamp(
-                        id = System.nanoTime(),
-                        pageIndex = currentPage,
-                        rect = rect,
-                        pngPath = sig.pngPath,
-                    ),
+                val ann = EditorAnnotation.SignatureStamp(
+                    id = System.nanoTime(),
+                    pageIndex = currentPage,
+                    rect = rect,
+                    pngPath = sig.pngPath,
                 )
+                annotations.add(ann)
+                undoStack.add(EditorHistoryAction.Added(ann))
                 redoStack.clear()
                 showSignatureSheet = false
             },
-            onSaveNew = { name, strokes ->
-                val bmp = renderSignatureBitmap(strokes, InkBlack.toArgb())
+            onSaveNew = { name, strokes, colorArgb, strokeWidthPx ->
+                val bmp = renderHighResSignatureBitmap(
+                    strokes = strokes,
+                    colorArgb = colorArgb,
+                    strokeWidthPx = strokeWidthPx,
+                )
                 val file = File(repository.signaturesDir, "sig_${System.currentTimeMillis()}.png")
                 PdfBoxProcessor.writeBitmapAsPng(bmp, file)
                 bmp.recycle()
@@ -629,14 +896,14 @@ fun PdfEditorScreen(
                         right = (anchor.x + 0.38f).coerceAtMost(0.95f),
                         bottom = (anchor.y + 0.14f).coerceAtMost(0.95f),
                     )
-                    annotations.add(
-                        EditorAnnotation.SignatureStamp(
-                            id = System.nanoTime(),
-                            pageIndex = currentPage,
-                            rect = rect,
-                            pngPath = saved.pngPath,
-                        ),
+                    val ann = EditorAnnotation.SignatureStamp(
+                        id = System.nanoTime(),
+                        pageIndex = currentPage,
+                        rect = rect,
+                        pngPath = saved.pngPath,
                     )
+                    annotations.add(ann)
+                    undoStack.add(EditorHistoryAction.Added(ann))
                     redoStack.clear()
                 }
                 showSignatureSheet = false

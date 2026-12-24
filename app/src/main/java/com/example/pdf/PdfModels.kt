@@ -92,6 +92,52 @@ data class DocumentQuad(
     }
 }
 
+enum class ExportQuality(
+    val label: String,
+    val maxDimension: Int,
+    val jpegQuality: Int,
+    val losslessBw: Boolean,
+    val description: String,
+) {
+    HIGH_QUALITY("High Quality", 4200, 95, true, "Sharpest text & full detail (recommended)"),
+    STANDARD("Standard", 2600, 90, false, "Great clarity with moderate size"),
+    COMPACT("Smaller File", 1600, 74, false, "Compact file for quick sharing"),
+}
+
+enum class WatermarkPosition(val label: String) {
+    CENTER("Center"),
+    TOP_LEFT("Top Left"),
+    TOP_RIGHT("Top Right"),
+    BOTTOM_LEFT("Bottom Left"),
+    BOTTOM_RIGHT("Bottom Right"),
+    TILED("Tiled"),
+}
+
+data class WatermarkConfig(
+    val text: String,
+    val colorArgb: Int,
+    val fontSizePt: Float = 42f,
+    val opacity: Float = 0.30f,
+    val rotationDegrees: Float = 45f,
+    val position: WatermarkPosition = WatermarkPosition.CENTER,
+    /** Zero-based page indices to watermark, or null to apply to all pages. */
+    val targetPages: Set<Int>? = null,
+)
+
+data class ManagedPdfPage(
+    val id: Long,
+    val sourceFilePath: String,
+    val sourcePageIndex: Int,
+    val addedRotation: Int = 0,
+    val cropRect: NormalizedRect? = null,
+    val isDeleted: Boolean = false,
+)
+
+enum class EraseMode(val label: String) {
+    ANNOTATIONS("Erase Edits"),
+    REDACT("Visual Cover"),
+}
+
 sealed class EditorAnnotation(open val id: Long, open val pageIndex: Int) {
     data class HighlightRect(
         override val id: Long,
@@ -107,6 +153,14 @@ sealed class EditorAnnotation(open val id: Long, open val pageIndex: Int) {
         val points: List<NormalizedPoint>,
         val colorArgb: Int,
         val strokeWidthNorm: Float = 0.006f,
+    ) : EditorAnnotation(id, pageIndex)
+
+    data class RedactionStroke(
+        override val id: Long,
+        override val pageIndex: Int,
+        val points: List<NormalizedPoint>,
+        val colorArgb: Int = 0xFFFFFFFF.toInt(),
+        val strokeWidthNorm: Float = 0.045f,
     ) : EditorAnnotation(id, pageIndex)
 
     data class TextNote(

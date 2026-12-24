@@ -9,8 +9,10 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,13 +22,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.BrandingWatermark
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LightMode
@@ -51,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -96,7 +99,9 @@ fun PdfReaderScreen(
     readerDarkMode: Boolean,
     onToggleReaderDarkMode: () -> Unit,
     onBack: () -> Unit,
-    onEdit: (Long) -> Unit,
+    onEdit: (Long, Int) -> Unit,
+    onOrganize: (Long) -> Unit,
+    onWatermark: (Long) -> Unit,
     onExport: (PdfDocumentEntity) -> Unit,
     onPostMessage: (String) -> Unit,
 ) {
@@ -104,6 +109,7 @@ fun PdfReaderScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
 
     var doc by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var activeFile by remember { mutableStateOf<File?>(null) }
@@ -113,14 +119,12 @@ fun PdfReaderScreen(
     var tempDecryptedFile by remember { mutableStateOf<File?>(null) }
     var renderer by remember { mutableStateOf<NativePdfRenderer?>(null) }
     var pageCount by remember { mutableIntStateOf(0) }
-    var currentPage by remember { mutableIntStateOf(0) }
-    var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var isLoadingPage by remember { mutableStateOf(true) }
+    var aspectRatios by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
 
     var showMoreMenu by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
@@ -130,6 +134,20 @@ fun PdfReaderScreen(
     var searchResults by remember { mutableStateOf<List<PdfSearchHit>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
 
+    val currentPage by remember {
+        derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)) }
+    }
+
+    val renderTargetWidth by remember {
+        derivedStateOf {
+            when {
+                scale >= 2.2f -> 2200
+                scale >= 1.4f -> 1680
+                else -> 1240
+            }
+        }
+    }
+
     val bookmarks by remember(docId) { repository.getBookmarks(docId) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val isCurrentBookmarked = bookmarks.any { it.pageIndex == currentPage }
@@ -138,7 +156,7 @@ fun PdfReaderScreen(
         val loaded = repository.getById(docId)
         if (loaded == null) {
             loadError = "Document not found."
-            isLoadingPage = false
+            isLoading = false
             return@LaunchedEffect
         }
         doc = loaded
@@ -146,12 +164,12 @@ fun PdfReaderScreen(
         val file = File(loaded.filePath)
         if (!file.exists()) {
             loadError = "PDF file is missing on device."
-            isLoadingPage = false
+            isLoading = false
             return@LaunchedEffect
         }
         if (loaded.isPasswordProtected) {
             needsPassword = true
-            isLoadingPage = false
+            isLoading = false
         } else {
             activeFile = file
         }
@@ -167,7 +185,7 @@ fun PdfReaderScreen(
                 loadError = null
             } else {
                 loadError = "Unable to open this PDF."
-                isLoadingPage = false
+                isLoading = false
             }
         }
         onDispose {
@@ -176,20 +194,14 @@ fun PdfReaderScreen(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            tempDecryptedFile?.delete()
-        }
+    LaunchedEffect(renderer) {
+        val r = renderer ?: return@LaunchedEffect
+        aspectRatios = r.getPageAspectRatios()
+        isLoading = false
     }
 
-    LaunchedEffect(renderer, currentPage) {
-        val r = renderer ?: return@LaunchedEffect
-        isLoadingPage = true
-        scale = 1f
-        offsetX = 0f
-        offsetY = 0f
-        pageBitmap = r.renderPage(currentPage, targetWidthPx = 1240)
-        isLoadingPage = false
+    DisposableEffect(Unit) {
+        onDispose { tempDecryptedFile?.delete() }
     }
 
     val invertMatrix = remember {
@@ -240,9 +252,19 @@ fun PdfReaderScreen(
                             onClick = { showMoreMenu = false; onToggleReaderDarkMode() },
                         )
                         DropdownMenuItem(
-                            text = { Text("Edit & Sign PDF") },
+                            text = { Text("Edit & Sign Page ${currentPage + 1}") },
                             leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                            onClick = { showMoreMenu = false; doc?.let { onEdit(it.id) } },
+                            onClick = { showMoreMenu = false; doc?.let { onEdit(it.id, currentPage) } },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Organize & Add Pages") },
+                            leadingIcon = { Icon(Icons.Rounded.AutoAwesomeMotion, contentDescription = null) },
+                            onClick = { showMoreMenu = false; doc?.let { onOrganize(it.id) } },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Add Watermark") },
+                            leadingIcon = { Icon(Icons.Rounded.BrandingWatermark, contentDescription = null) },
+                            onClick = { showMoreMenu = false; doc?.let { onWatermark(it.id) } },
                         )
                         DropdownMenuItem(
                             text = { Text("Bookmarks (${bookmarks.size})") },
@@ -269,22 +291,20 @@ fun PdfReaderScreen(
             },
         )
 
-        // Main PDF Canvas Area
+        // Continuous Vertical Scrolling PDF Canvas with Pinch-to-Zoom
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .pointerInput(currentPage) {
+                .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         val nextScale = (scale * zoom).coerceIn(1f, 4f)
                         scale = nextScale
-                        if (nextScale > 1f) {
-                            val maxOffset = (nextScale - 1f) * 480f
-                            offsetX = (offsetX + pan.x).coerceIn(-maxOffset, maxOffset)
-                            offsetY = (offsetY + pan.y).coerceIn(-maxOffset, maxOffset)
+                        offsetX = if (nextScale > 1.02f) {
+                            val maxOffset = (nextScale - 1f) * 460f
+                            (offsetX + pan.x).coerceIn(-maxOffset, maxOffset)
                         } else {
-                            offsetX = 0f
-                            offsetY = 0f
+                            0f
                         }
                     }
                 },
@@ -297,83 +317,89 @@ fun PdfReaderScreen(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(24.dp),
                 )
-                isLoadingPage && pageBitmap == null -> CircularProgressIndicator(color = PaperXRed)
-                pageBitmap != null -> {
-                    Image(
-                        bitmap = pageBitmap!!.asImageBitmap(),
-                        contentDescription = "PDF page ${currentPage + 1} of $pageCount",
-                        contentScale = ContentScale.Fit,
-                        colorFilter = if (readerDarkMode) invertMatrix else null,
+                isLoading -> CircularProgressIndicator(color = PaperXRed)
+                pageCount > 0 -> {
+                    LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 12.dp, vertical = 14.dp)
                             .graphicsLayer(
                                 scaleX = scale,
                                 scaleY = scale,
                                 translationX = offsetX,
-                                translationY = offsetY,
                             )
-                            .shadow(6.dp, RoundedCornerShape(4.dp))
-                            .background(Color.White),
-                    )
+                            .testTag("reader_continuous_list"),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(count = pageCount, key = { it }) { pageIndex ->
+                            val heightOverWidth = aspectRatios.getOrNull(pageIndex) ?: 1.414f
+                            ContinuousPdfPageItem(
+                                renderer = renderer,
+                                pageIndex = pageIndex,
+                                totalPages = pageCount,
+                                heightOverWidth = heightOverWidth,
+                                targetWidthPx = renderTargetWidth,
+                                colorFilter = if (readerDarkMode) invertMatrix else null,
+                            )
+                        }
+                    }
                 }
             }
 
-            // Floating page stepper pill matching reference design
+            // Floating compact page indicator & zoom reset pill
             if (pageCount > 0) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                        shadowElevation = 2.dp,
-                    ) {
-                        IconButton(
-                            onClick = { if (currentPage > 0) currentPage-- },
-                            enabled = currentPage > 0,
-                            modifier = Modifier.testTag("reader_prev_page"),
-                        ) {
-                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous page")
-                        }
-                    }
-                    Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = Color(0xFF4B5563).copy(alpha = 0.88f),
+                        color = Color(0xFF374151).copy(alpha = 0.88f),
                         modifier = Modifier
+                            .height(48.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .clickable { showJumpDialog = true }
                             .testTag("reader_page_indicator"),
                     ) {
-                        Text(
-                            text = "${currentPage + 1} / $pageCount",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = PaperXWhite,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                        )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 18.dp)) {
+                            Text(
+                                text = "${currentPage + 1} / $pageCount",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = PaperXWhite,
+                            )
+                        }
                     }
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                        shadowElevation = 2.dp,
-                    ) {
-                        IconButton(
-                            onClick = { if (currentPage < pageCount - 1) currentPage++ },
-                            enabled = currentPage < pageCount - 1,
-                            modifier = Modifier.testTag("reader_next_page"),
+                    if (scale > 1.05f) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = PaperXRed.copy(alpha = 0.92f),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable {
+                                    scale = 1f
+                                    offsetX = 0f
+                                }
+                                .testTag("reader_reset_zoom_btn"),
                         ) {
-                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Next page")
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                                Text(
+                                    text = "${(scale * 100).toInt()}% • Reset",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = PaperXWhite,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Bottom Reader Toolbar matching reference image
+        // Bottom Reader Toolbar
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 4.dp,
@@ -419,7 +445,7 @@ fun PdfReaderScreen(
                 ReaderToolbarButton(
                     icon = Icons.Rounded.Edit,
                     label = "Edit",
-                    onClick = { doc?.let { onEdit(it.id) } },
+                    onClick = { doc?.let { onEdit(it.id, currentPage) } },
                 )
             }
         }
@@ -473,7 +499,7 @@ fun PdfReaderScreen(
                     onClick = {
                         val num = pageInput.toIntOrNull()
                         if (num != null && num in 1..pageCount) {
-                            currentPage = num - 1
+                            scope.launch { listState.animateScrollToItem(num - 1) }
                         }
                         showJumpDialog = false
                     },
@@ -547,8 +573,8 @@ fun PdfReaderScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        currentPage = hit.pageIndex
                                         showSearchSheet = false
+                                        scope.launch { listState.animateScrollToItem(hit.pageIndex) }
                                     }
                                     .padding(vertical = 10.dp),
                             ) {
@@ -595,8 +621,8 @@ fun PdfReaderScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    currentPage = bm.pageIndex
                                     showBookmarksSheet = false
+                                    scope.launch { listState.animateScrollToItem(bm.pageIndex) }
                                 }
                                 .padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -609,6 +635,50 @@ fun PdfReaderScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ContinuousPdfPageItem(
+    renderer: NativePdfRenderer?,
+    pageIndex: Int,
+    totalPages: Int,
+    heightOverWidth: Float,
+    targetWidthPx: Int,
+    colorFilter: ColorFilter?,
+) {
+    val widthOverHeight = (1f / heightOverWidth.coerceAtLeast(0.35f)).coerceIn(0.4f, 2.2f)
+    var bitmap by remember(renderer, pageIndex) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(renderer, pageIndex, targetWidthPx) {
+        val r = renderer ?: return@LaunchedEffect
+        bitmap = r.renderPage(pageIndex, targetWidthPx = targetWidthPx)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(widthOverHeight)
+            .shadow(4.dp, RoundedCornerShape(4.dp))
+            .background(Color.White),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = bitmap
+        if (bmp != null && !bmp.isRecycled) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "PDF page ${pageIndex + 1} of $totalPages",
+                contentScale = ContentScale.Fit,
+                colorFilter = colorFilter,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            CircularProgressIndicator(
+                color = PaperXRed,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(28.dp),
+            )
         }
     }
 }

@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.rememberAsyncImagePainter
 import com.example.data.prefs.PdfPageSize
 import com.example.data.repo.DocumentRepository
+import com.example.pdf.ExportQuality
 import com.example.pdf.PdfBoxProcessor
 import com.example.ui.OperationFeedback
 import com.example.ui.components.PaperXEmptyState
@@ -82,7 +83,10 @@ fun ImageToPdfScreen(
     val scope = rememberCoroutineScope()
     val pickedUris = remember { mutableStateListOf<Uri>() }
     var pageSize by remember { mutableStateOf(defaultPageSize) }
-    var outputName by remember { mutableStateOf("Images_Document") }
+    var exportQuality by remember { mutableStateOf(ExportQuality.HIGH_QUALITY) }
+    var outputName by remember {
+        mutableStateOf(repository.generateDefaultPdfName("PaperX_Images").removeSuffix(".pdf"))
+    }
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30),
@@ -155,10 +159,45 @@ fun ImageToPdfScreen(
             }
 
             item {
+                Text("Export Quality", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExportQuality.entries.forEach { q ->
+                        val active = q == exportQuality
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) PaperXRed else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { exportQuality = q }
+                                .testTag("img_pdf_quality_${q.name.lowercase()}"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                            ) {
+                                Text(
+                                    text = q.label,
+                                    color = if (active) PaperXWhite else MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
                 OutlinedTextField(
                     value = outputName,
                     onValueChange = { outputName = it },
                     label = { Text("Output file name") },
+                    suffix = { Text(".pdf") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -247,7 +286,13 @@ fun ImageToPdfScreen(
                                 }
                             }
                             val out = repository.allocateOutputFile(outputName)
-                            PdfBoxProcessor.imagesToPdf(copiedFiles, pageSize, out).getOrThrow()
+                            PdfBoxProcessor.imagesToPdf(
+                                imageFiles = copiedFiles,
+                                pageSize = pageSize,
+                                output = out,
+                                applyQuality = exportQuality.jpegQuality,
+                                maxDimension = exportQuality.maxDimension,
+                            ).getOrThrow()
                         }
                         copiedFiles.forEach { it.delete() }
                         onSetBusy(null)
