@@ -55,7 +55,7 @@ object ImageFilterPipeline {
         }
     }
 
-    private fun readExifRotation(file: File): Int = runCatching {
+    internal fun readExifRotation(file: File): Int = runCatching {
         when (ExifInterface(file.absolutePath).getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
             ExifInterface.ORIENTATION_NORMAL,
@@ -238,6 +238,12 @@ object ImageFilterPipeline {
             abs(contrast - 1f) <= 0.01f
         if (noChange) return source
 
+        if (filter == ScanFilter.BLACK_AND_WHITE) {
+            val adaptive = applyAdaptiveBlackAndWhite(source, brightness, contrast)
+            if (recycleSource && adaptive !== source) source.recycle()
+            return adaptive
+        }
+
         val result = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
@@ -245,6 +251,75 @@ object ImageFilterPipeline {
         }
         canvas.drawBitmap(source, 0f, 0f, paint)
         if (recycleSource && result !== source) source.recycle()
+        return result
+    }
+
+    /**
+     * Produces a crisp, high-legibility monochrome scan using Otsu-guided soft thresholding
+     * on the full-resolution bitmap so thin ink strokes remain legible under uneven shadows
+     * while paper background turns cleanly white.
+     */
+    private fun applyAdaptiveBlackAndWhite(
+        source: Bitmap,
+        brightness: Float,
+        contrast: Float,
+    ): Bitmap {
+        val w = source.width
+        val h = source.height
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val hist = IntArray(256)
+        val luma = IntArray(pixels.size)
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val y = ((Color.red(p) * 77 + Color.green(p) * 150 + Color.blue(p) * 29) shr 8).coerceIn(0, 255)
+            luma[i] = y
+            hist[y]++
+        }
+
+        // Compute Otsu threshold midway between ink and paper class means so thin ink stays pure black
+        val total = luma.size
+        var sumAll = 0.0
+        for (t in 0..255) sumAll += t * hist[t]
+        var sumBg = 0.0
+        var wBg = 0
+        var maxVar = -1.0
+        var bestPivot = 160.0
+        for (t in 0..255) {
+            wBg += hist[t]
+            if (wBg == 0) continue
+            val wFg = total - wBg
+            if (wFg == 0) break
+            sumBg += t * hist[t]
+            val mBg = sumBg / wBg
+            val mFg = (sumAll - sumBg) / wFg
+            val between = wBg.toDouble() * wFg.toDouble() * (mBg - mFg) * (mBg - mFg)
+            if (between > maxVar) {
+                maxVar = between
+                bestPivot = (mBg + mFg) * 0.5
+            }
+        }
+
+        // User brightness shifts threshold gently; user contrast adjusts edge transition width.
+        val pivot = (bestPivot.toFloat() - brightness.coerceIn(-100f, 100f) * 0.65f).coerceIn(32f, 224f)
+        val halfBand = (32f / contrast.coerceIn(0.5f, 2.0f)).coerceIn(10f, 64f)
+        val low = pivot - halfBand
+        val high = pivot + halfBand
+        val span = (high - low).coerceAtLeast(1f)
+
+        val out = IntArray(pixels.size)
+        for (i in pixels.indices) {
+            val y = luma[i].toFloat()
+            val v = when {
+                y <= low -> 0
+                y >= high -> 255
+                else -> (((y - low) / span) * 255f).roundToInt().coerceIn(0, 255)
+            }
+            out[i] = Color.rgb(v, v, v)
+        }
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(out, 0, w, 0, 0, w, h)
         return result
     }
 

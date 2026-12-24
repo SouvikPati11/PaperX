@@ -6,8 +6,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,10 +60,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.PdfDocumentEntity
@@ -67,7 +78,9 @@ import com.example.data.repo.DocumentRepository
 import com.example.pdf.NativePdfRenderer
 import com.example.pdf.PdfBoxProcessor
 import com.example.pdf.WatermarkConfig
+import com.example.pdf.WatermarkFontStyle
 import com.example.pdf.WatermarkPosition
+import com.example.pdf.WatermarkStyle
 import com.example.ui.OperationFeedback
 import com.example.ui.components.PaperXTopBar
 import com.example.ui.components.PdfBadgeIcon
@@ -77,6 +90,7 @@ import com.example.util.FormatUtils
 import com.example.util.PageRangeParser
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.roundToInt
 
 @Composable
 fun WatermarkScreen(
@@ -91,6 +105,7 @@ fun WatermarkScreen(
 ) {
     BackHandler(onBack = onBack)
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     val unlockedDocs = remember(availableDocs) { availableDocs.filter { !it.isPasswordProtected } }
     var selectedDoc by remember(preselectedDocId, unlockedDocs) {
@@ -112,15 +127,20 @@ fun WatermarkScreen(
         )
     }
     var selectedColor by remember { mutableStateOf(colorSwatches[0].second) }
+    var selectedStyle by remember { mutableStateOf(WatermarkStyle.DIAGONAL) }
+    var cornerPosition by remember { mutableStateOf(WatermarkPosition.BOTTOM_RIGHT) }
+    var selectedFont by remember { mutableStateOf(WatermarkFontStyle.HELVETICA_BOLD) }
     var fontSizePt by remember { mutableFloatStateOf(42f) }
     var opacity by remember { mutableFloatStateOf(0.32f) }
     var rotationDeg by remember { mutableFloatStateOf(45f) }
-    var position by remember { mutableStateOf(WatermarkPosition.CENTER) }
+    var tileSpacing by remember { mutableFloatStateOf(0.34f) }
+    var customX by remember { mutableFloatStateOf(0.5f) }
+    var customY by remember { mutableFloatStateOf(0.5f) }
     var applyAllPages by remember { mutableStateOf(true) }
     var pageRangeText by remember { mutableStateOf("1") }
 
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var previewAspect by remember { mutableFloatStateOf(1.414f) }
+    var previewDim by remember { mutableStateOf(NativePdfRenderer.PageDimension(595f, 842f)) }
     var renderer by remember { mutableStateOf<NativePdfRenderer?>(null) }
 
     DisposableEffect(selectedDoc?.id) {
@@ -135,10 +155,30 @@ fun WatermarkScreen(
 
     LaunchedEffect(renderer) {
         val r = renderer ?: return@LaunchedEffect
-        val ratios = r.getPageAspectRatios()
-        previewAspect = ratios.firstOrNull() ?: 1.414f
-        previewBitmap = r.renderPage(0, targetWidthPx = 760)
+        val dims = r.getPageDimensions()
+        previewDim = dims.firstOrNull() ?: NativePdfRenderer.PageDimension(595f, 842f)
+        previewBitmap = r.renderPage(0, targetWidthPx = 840)
     }
+
+    val liveConfig = remember(
+        text, selectedColor, selectedStyle, cornerPosition, selectedFont,
+        fontSizePt, opacity, rotationDeg, tileSpacing, customX, customY,
+    ) {
+        WatermarkConfig(
+            text = text.trim(),
+            colorArgb = selectedColor.toArgb(),
+            fontSizePt = fontSizePt,
+            opacity = opacity,
+            rotationDegrees = rotationDeg,
+            position = if (selectedStyle == WatermarkStyle.CORNER) cornerPosition else WatermarkPosition.CENTER,
+            style = selectedStyle,
+            fontStyle = selectedFont,
+            customXNorm = customX,
+            customYNorm = customY,
+            tileSpacingNorm = tileSpacing,
+        )
+    }
+    val previewCenters = remember(liveConfig) { PdfBoxProcessor.resolveWatermarkCenters(liveConfig) }
 
     Column(
         modifier = Modifier
@@ -201,84 +241,92 @@ fun WatermarkScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Live Preview over Page 1
+                // Live PDF Preview matched 1:1 to PDFBox coordinate & font math
                 item {
-                    val widthOverHeight = (1f / previewAspect.coerceAtLeast(0.4f)).coerceIn(0.55f, 1.5f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                    val widthOverHeight = previewDim.widthOverHeight.coerceIn(0.45f, 1.9f)
+                    val isCustom = selectedStyle == WatermarkStyle.CUSTOM
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(widthOverHeight)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White)
-                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
+                                .padding(horizontal = 20.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            val bmp = previewBitmap
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Watermark preview on page 1",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                CircularProgressIndicator(color = PaperXRed, modifier = Modifier.size(28.dp))
-                            }
-
-                            // Watermark Preview Overlay
-                            if (text.isNotBlank()) {
-                                val previewFontSp = (fontSizePt * 0.42f).coerceIn(10f, 34f).sp
-                                if (position == WatermarkPosition.TILED) {
-                                    Column(
-                                        modifier = Modifier.fillMaxSize().padding(12.dp),
-                                        verticalArrangement = Arrangement.SpaceEvenly,
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        repeat(3) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                            ) {
-                                                repeat(2) {
-                                                    Text(
-                                                        text = text.trim(),
-                                                        color = selectedColor,
-                                                        fontSize = (previewFontSp.value * 0.72f).sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        maxLines = 1,
-                                                        modifier = Modifier
-                                                            .alpha(opacity)
-                                                            .graphicsLayer(rotationZ = -rotationDeg),
-                                                    )
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(widthOverHeight)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White)
+                                    .border(
+                                        width = if (isCustom) 2.dp else 1.dp,
+                                        color = if (isCustom) PaperXRed else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .then(
+                                        if (isCustom) {
+                                            Modifier
+                                                .pointerInput(Unit) {
+                                                    detectTapGestures { offset ->
+                                                        if (size.width > 0 && size.height > 0) {
+                                                            customX = (offset.x / size.width).coerceIn(0.05f, 0.95f)
+                                                            customY = (offset.y / size.height).coerceIn(0.05f, 0.95f)
+                                                        }
+                                                    }
                                                 }
-                                            }
-                                        }
-                                    }
+                                                .pointerInput(Unit) {
+                                                    detectDragGestures { change, _ ->
+                                                        change.consume()
+                                                        if (size.width > 0 && size.height > 0) {
+                                                            customX = (change.position.x / size.width).coerceIn(0.05f, 0.95f)
+                                                            customY = (change.position.y / size.height).coerceIn(0.05f, 0.95f)
+                                                        }
+                                                    }
+                                                }
+                                        } else Modifier,
+                                    ),
+                            ) {
+                                val containerW = constraints.maxWidth.toFloat()
+                                val containerH = constraints.maxHeight.toFloat()
+                                val pdfWidthPt = previewDim.width.coerceAtLeast(1f)
+                                val scaleFactor = containerW / pdfWidthPt
+                                val previewFontSp = with(density) { (fontSizePt * scaleFactor).coerceAtLeast(8f).toSp() }
+
+                                val bmp = previewBitmap
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Watermark preview on page 1",
+                                        contentScale = ContentScale.FillWidth,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
                                 } else {
-                                    val align = when (position) {
-                                        WatermarkPosition.TOP_LEFT -> Alignment.TopStart
-                                        WatermarkPosition.TOP_RIGHT -> Alignment.TopEnd
-                                        WatermarkPosition.BOTTOM_LEFT -> Alignment.BottomStart
-                                        WatermarkPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
-                                        else -> Alignment.Center
-                                    }
-                                    Box(
-                                        modifier = Modifier.fillMaxSize().padding(18.dp),
-                                        contentAlignment = align,
-                                    ) {
+                                    CircularProgressIndicator(
+                                        color = PaperXRed,
+                                        modifier = Modifier.size(28.dp).align(Alignment.Center),
+                                    )
+                                }
+
+                                if (text.isNotBlank()) {
+                                    val (family, weight, fStyle) = previewFontStyle(selectedFont)
+                                    previewCenters.forEach { (vx, vy) ->
+                                        var labelSize by remember { mutableStateOf(IntSize.Zero) }
                                         Text(
                                             text = text.trim(),
                                             color = selectedColor,
                                             fontSize = previewFontSp,
-                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = family,
+                                            fontWeight = weight,
+                                            fontStyle = fStyle,
                                             maxLines = 1,
                                             modifier = Modifier
+                                                .onSizeChanged { labelSize = it }
+                                                .offset {
+                                                    IntOffset(
+                                                        x = (vx * containerW - labelSize.width / 2f).roundToInt(),
+                                                        y = (vy * containerH - labelSize.height / 2f).roundToInt(),
+                                                    )
+                                                }
                                                 .alpha(opacity)
                                                 .graphicsLayer(rotationZ = -rotationDeg),
                                         )
@@ -286,9 +334,18 @@ fun WatermarkScreen(
                                 }
                             }
                         }
+                        if (isCustom) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Tap or drag on the page to position (${(customX * 100).roundToInt()}%, ${(customY * 100).roundToInt()}%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PaperXRed,
+                            )
+                        }
                     }
                 }
 
+                // Watermark Text
                 item {
                     OutlinedTextField(
                         value = text,
@@ -299,6 +356,74 @@ fun WatermarkScreen(
                     )
                 }
 
+                // 6 Watermark Styles
+                item {
+                    Text("Style", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(WatermarkStyle.entries) { st ->
+                            val active = selectedStyle == st
+                            WatermarkChip(
+                                label = st.label,
+                                active = active,
+                                tag = "watermark_style_${st.name.lowercase()}",
+                                onClick = {
+                                    selectedStyle = st
+                                    when (st) {
+                                        WatermarkStyle.SIMPLE_TEXT -> rotationDeg = 0f
+                                        WatermarkStyle.DIAGONAL -> rotationDeg = 45f
+                                        WatermarkStyle.TILED -> rotationDeg = 35f
+                                        WatermarkStyle.CENTER -> rotationDeg = 0f
+                                        WatermarkStyle.CORNER -> rotationDeg = 0f
+                                        WatermarkStyle.CUSTOM -> Unit
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Corner selector when Style == CORNER
+                if (selectedStyle == WatermarkStyle.CORNER) {
+                    item {
+                        Text("Corner Position", style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.height(6.dp))
+                        val corners = listOf(
+                            WatermarkPosition.TOP_LEFT,
+                            WatermarkPosition.TOP_RIGHT,
+                            WatermarkPosition.BOTTOM_LEFT,
+                            WatermarkPosition.BOTTOM_RIGHT,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(corners) { cp ->
+                                WatermarkChip(
+                                    label = cp.label,
+                                    active = cornerPosition == cp,
+                                    tag = "watermark_pos_${cp.name.lowercase()}",
+                                    onClick = { cornerPosition = cp },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Font Style Selector
+                item {
+                    Text("Font Style", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(WatermarkFontStyle.entries) { fs ->
+                            WatermarkChip(
+                                label = fs.label,
+                                active = selectedFont == fs,
+                                tag = "watermark_font_${fs.name.lowercase()}",
+                                onClick = { selectedFont = fs },
+                            )
+                        }
+                    }
+                }
+
+                // Color Swatches
                 item {
                     Text("Color", style = MaterialTheme.typography.titleSmall)
                     Spacer(Modifier.height(6.dp))
@@ -325,40 +450,24 @@ fun WatermarkScreen(
                 }
 
                 item {
-                    Text("Position", style = MaterialTheme.typography.titleSmall)
-                    Spacer(Modifier.height(6.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(WatermarkPosition.entries) { pos ->
-                            val active = position == pos
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (active) PaperXRed else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { position = pos }
-                                    .testTag("watermark_pos_${pos.name.lowercase()}"),
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
-                                    Text(
-                                        text = pos.label,
-                                        color = if (active) PaperXWhite else MaterialTheme.colorScheme.onSurface,
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    WatermarkSliderRow("Font Size", "${fontSizePt.toInt()} pt", fontSizePt, 14f..96f) { fontSizePt = it }
+                    WatermarkSliderRow("Font Size", "${fontSizePt.toInt()} pt", fontSizePt, 12f..96f) { fontSizePt = it }
                 }
                 item {
-                    WatermarkSliderRow("Opacity", "${(opacity * 100).toInt()}%", opacity, 0.1f..0.95f) { opacity = it }
+                    WatermarkSliderRow("Opacity", "${(opacity * 100).toInt()}%", opacity, 0.08f..0.95f) { opacity = it }
                 }
                 item {
                     WatermarkSliderRow("Rotation", "${rotationDeg.toInt()}°", rotationDeg, -90f..90f) { rotationDeg = it }
+                }
+
+                if (selectedStyle == WatermarkStyle.TILED) {
+                    item {
+                        WatermarkSliderRow(
+                            label = "Tile Spacing",
+                            valueText = "${(tileSpacing * 100).toInt()}%",
+                            value = tileSpacing,
+                            range = 0.20f..0.52f,
+                        ) { tileSpacing = it }
+                    }
                 }
 
                 item {
@@ -405,15 +514,7 @@ fun WatermarkScreen(
                         scope.launch {
                             onSetBusy("Applying watermark…")
                             val out = repository.allocateOutputFile(repository.generateDefaultPdfName("PaperX_Watermarked"))
-                            val config = WatermarkConfig(
-                                text = trimmed,
-                                colorArgb = selectedColor.toArgb(),
-                                fontSizePt = fontSizePt,
-                                opacity = opacity,
-                                rotationDegrees = rotationDeg,
-                                position = position,
-                                targetPages = targets,
-                            )
+                            val config = liveConfig.copy(text = trimmed, targetPages = targets)
                             val res = PdfBoxProcessor.applyWatermark(File(currentDoc.filePath), config, out)
                             onSetBusy(null)
                             res.onSuccess { file ->
@@ -444,6 +545,42 @@ fun WatermarkScreen(
                     Text("Apply Watermark")
                 }
             }
+        }
+    }
+}
+
+private fun previewFontStyle(font: WatermarkFontStyle): Triple<FontFamily, FontWeight, FontStyle> = when (font) {
+    WatermarkFontStyle.HELVETICA -> Triple(FontFamily.SansSerif, FontWeight.Normal, FontStyle.Normal)
+    WatermarkFontStyle.HELVETICA_BOLD -> Triple(FontFamily.SansSerif, FontWeight.Bold, FontStyle.Normal)
+    WatermarkFontStyle.HELVETICA_OBLIQUE -> Triple(FontFamily.SansSerif, FontWeight.Normal, FontStyle.Italic)
+    WatermarkFontStyle.TIMES_ROMAN -> Triple(FontFamily.Serif, FontWeight.Normal, FontStyle.Normal)
+    WatermarkFontStyle.TIMES_BOLD -> Triple(FontFamily.Serif, FontWeight.Bold, FontStyle.Normal)
+    WatermarkFontStyle.COURIER_BOLD -> Triple(FontFamily.Monospace, FontWeight.Bold, FontStyle.Normal)
+}
+
+@Composable
+private fun WatermarkChip(
+    label: String,
+    active: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) PaperXRed else MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .testTag(tag),
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+            Text(
+                text = label,
+                color = if (active) PaperXWhite else MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+            )
         }
     }
 }

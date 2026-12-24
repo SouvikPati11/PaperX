@@ -106,6 +106,7 @@ import com.example.data.prefs.PdfPageSize
 import com.example.data.repo.DocumentRepository
 import com.example.pdf.DocumentEdgeDetector
 import com.example.pdf.DocumentQuad
+import com.example.pdf.DocumentQuadSmoother
 import com.example.pdf.ExportQuality
 import com.example.pdf.ImageFilterPipeline
 import com.example.pdf.NormalizedRect
@@ -133,6 +134,7 @@ private enum class ReviewToolTab { FILTERS, ADJUST, CROP }
 fun ScannerScreen(
     defaultPageSize: PdfPageSize,
     repository: DocumentRepository,
+    appendToDocId: Long = -1L,
     onSetBusy: (String?) -> Unit,
     onComplete: (OperationFeedback) -> Unit,
     onPostMessage: (String) -> Unit,
@@ -167,6 +169,9 @@ fun ScannerScreen(
     var useBackCamera by remember { mutableStateOf(true) }
     var autoEdgeEnabled by remember { mutableStateOf(true) }
     var liveDetectedQuad by remember { mutableStateOf<DocumentQuad?>(null) }
+    var liveFrameWidth by remember { mutableIntStateOf(0) }
+    var liveFrameHeight by remember { mutableIntStateOf(0) }
+    val quadSmoother = remember { DocumentQuadSmoother() }
     var isCapturing by remember { mutableStateOf(false) }
     var showShutterFlash by remember { mutableStateOf(false) }
     var lastThumbBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -180,30 +185,68 @@ fun ScannerScreen(
             onPostMessage("Capture or import at least one page first.")
         } else {
             scope.launch {
-                onSetBusy("Saving ${exportQuality.label} PDF (${snapshot.size} ${if (snapshot.size == 1) "page" else "pages"})…")
-                val defaultName = repository.generateDefaultPdfName("PaperX_Scan")
-                val out = repository.allocateOutputFile(defaultName)
-                val res = PdfBoxProcessor.scannedPagesToPdf(
-                    pages = snapshot,
-                    pageSize = defaultPageSize,
-                    output = out,
-                    tempDir = repository.tempDir,
-                    exportQuality = exportQuality,
+                val isAppending = appendToDocId > 0L
+                onSetBusy(
+                    if (isAppending) "Adding ${snapshot.size} ${if (snapshot.size == 1) "page" else "pages"} (${exportQuality.label})…"
+                    else "Saving ${exportQuality.label} PDF (${snapshot.size} ${if (snapshot.size == 1) "page" else "pages"})…",
                 )
-                onSetBusy(null)
-                res.onSuccess { file ->
-                    val saved = repository.registerFile(file, file.name, openNow = true)
-                    // Only remove original high-res capture files after final PDF export succeeds
-                    repository.cleanupScanFiles(snapshot.map { it.originalPath })
-                    onComplete(
-                        OperationFeedback(
-                            title = "Scan Saved as PDF!",
-                            summary = "${saved.displayName} • ${saved.pageCount} ${if (saved.pageCount == 1) "page" else "pages"} • ${exportQuality.label} • ${FormatUtils.formatFileSize(saved.sizeBytes)}",
-                            document = saved,
-                        ),
+                if (isAppending) {
+                    val targetDoc = repository.getById(appendToDocId)
+                    if (targetDoc == null) {
+                        onSetBusy(null)
+                        onPostMessage("Original PDF could not be found.")
+                        return@launch
+                    }
+                    val tempScanPdf = File(repository.tempDir, "append_scan_${System.currentTimeMillis()}.pdf")
+                    val scanRes = PdfBoxProcessor.scannedPagesToPdf(
+                        pages = snapshot,
+                        pageSize = defaultPageSize,
+                        output = tempScanPdf,
+                        tempDir = repository.tempDir,
+                        exportQuality = exportQuality,
                     )
-                }.onFailure { err ->
-                    onPostMessage(err.message ?: "Failed to create scanned PDF.")
+                    if (scanRes.isFailure) {
+                        onSetBusy(null)
+                        tempScanPdf.delete()
+                        onPostMessage(scanRes.exceptionOrNull()?.message ?: "Failed to process scanned pages.")
+                        return@launch
+                    }
+                    val targetFile = File(targetDoc.filePath)
+                    val mergeRes = PdfBoxProcessor.appendPdfToPdf(targetFile, tempScanPdf, targetFile)
+                    tempScanPdf.delete()
+                    onSetBusy(null)
+                    mergeRes.onSuccess {
+                        repository.refreshDocumentFile(targetDoc)
+                        repository.cleanupScanFiles(snapshot.map { it.originalPath })
+                        onPostMessage("Added ${snapshot.size} ${if (snapshot.size == 1) "page" else "pages"} to PDF.")
+                        onBack()
+                    }.onFailure { err ->
+                        onPostMessage(err.message ?: "Failed to add pages to PDF.")
+                    }
+                } else {
+                    val defaultName = repository.generateDefaultPdfName("PaperX_Scan")
+                    val out = repository.allocateOutputFile(defaultName)
+                    val res = PdfBoxProcessor.scannedPagesToPdf(
+                        pages = snapshot,
+                        pageSize = defaultPageSize,
+                        output = out,
+                        tempDir = repository.tempDir,
+                        exportQuality = exportQuality,
+                    )
+                    onSetBusy(null)
+                    res.onSuccess { file ->
+                        val saved = repository.registerFile(file, file.name, openNow = true)
+                        repository.cleanupScanFiles(snapshot.map { it.originalPath })
+                        onComplete(
+                            OperationFeedback(
+                                title = "Scan Saved as PDF!",
+                                summary = "${saved.displayName} • ${saved.pageCount} ${if (saved.pageCount == 1) "page" else "pages"} • ${exportQuality.label} • ${FormatUtils.formatFileSize(saved.sizeBytes)}",
+                                document = saved,
+                            ),
+                        )
+                    }.onFailure { err ->
+                        onPostMessage(err.message ?: "Failed to create scanned PDF.")
+                    }
                 }
             }
         }
@@ -683,13 +726,14 @@ fun ScannerScreen(
                     .background(Color.Black),
             ) {
                 PaperXTopBar(
-                    title = "Scan to PDF",
+                    title = if (appendToDocId > 0L) "Add Scanned Pages" else "Scan to PDF",
                     onBack = onBack,
                     actions = {
                         if (hasCameraPermission) {
                             IconButton(
                                 onClick = {
                                     autoEdgeEnabled = !autoEdgeEnabled
+                                    quadSmoother.reset()
                                     if (!autoEdgeEnabled) liveDetectedQuad = null
                                 },
                                 modifier = Modifier.testTag("scan_auto_edge_toggle"),
@@ -743,12 +787,14 @@ fun ScannerScreen(
                                     val capture = ImageCapture.Builder()
                                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                                         .setResolutionSelector(resSelector)
-                                        .setJpegQuality(96)
+                                        .setJpegQuality(98)
                                         .build()
                                     imageCapture = capture
                                     val selector = if (useBackCamera) CameraSelector.DEFAULT_BACK_CAMERA
                                     else CameraSelector.DEFAULT_FRONT_CAMERA
                                     provider.unbindAll()
+                                    quadSmoother.reset()
+                                    liveDetectedQuad = null
 
                                     if (autoEdgeEnabled) {
                                         val analysis = ImageAnalysis.Builder()
@@ -757,10 +803,14 @@ fun ScannerScreen(
                                         analysis.setAnalyzer(analysisExecutor) { proxy ->
                                             try {
                                                 val now = System.currentTimeMillis()
-                                                if (now - lastAnalysisMs.get() >= 220L) {
+                                                if (now - lastAnalysisMs.get() >= 180L) {
                                                     lastAnalysisMs.set(now)
-                                                    val quad = DocumentEdgeDetector.detectFromImageProxy(proxy)
-                                                    mainExecutor.execute { liveDetectedQuad = quad }
+                                                    val detected = DocumentEdgeDetector.detectFromImageProxyWithInfo(proxy)
+                                                    mainExecutor.execute {
+                                                        liveFrameWidth = detected.frameWidth
+                                                        liveFrameHeight = detected.frameHeight
+                                                        liveDetectedQuad = quadSmoother.update(detected.quad)
+                                                    }
                                                 }
                                             } finally {
                                                 proxy.close()
@@ -775,15 +825,26 @@ fun ScannerScreen(
                                 }
                             }, mainExecutor)
                             onDispose {
+                                quadSmoother.reset()
                                 runCatching { boundProvider?.unbindAll() }
                             }
                         }
 
                         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 
-                        // Live detected document quad overlay OR clean corner framing guide
+                        // Live detected document quad overlay mapped through PreviewView FILL_CENTER transform
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            val quad = if (autoEdgeEnabled) liveDetectedQuad else null
+                            val rawQuad = if (autoEdgeEnabled) liveDetectedQuad else null
+                            val quad = if (rawQuad != null && liveFrameWidth > 0 && liveFrameHeight > 0) {
+                                DocumentEdgeDetector.mapNormalizedQuadToViewport(
+                                    quad = rawQuad,
+                                    frameWidth = liveFrameWidth,
+                                    frameHeight = liveFrameHeight,
+                                    viewWidth = size.width,
+                                    viewHeight = size.height,
+                                    isFillCenter = true,
+                                )
+                            } else rawQuad
                             if (quad != null) {
                                 val tl = Offset(quad.topLeft.x * size.width, quad.topLeft.y * size.height)
                                 val tr = Offset(quad.topRight.x * size.width, quad.topRight.y * size.height)
@@ -798,6 +859,9 @@ fun ScannerScreen(
                                 }
                                 drawPath(path, color = Color(0x334ADE80))
                                 drawPath(path, color = Color(0xFF4ADE80), style = Stroke(width = 6f))
+                                listOf(tl, tr, br, bl).forEach { corner ->
+                                    drawCircle(color = Color(0xFF4ADE80), radius = 10f, center = corner)
+                                }
                             } else {
                                 val pad = 34.dp.toPx()
                                 val len = 36.dp.toPx()

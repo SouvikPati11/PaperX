@@ -31,7 +31,7 @@ enum class PdfPageSize(val label: String, val widthPt: Float, val heightPt: Floa
 data class UserPreferences(
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val defaultCompression: CompressionLevel = CompressionLevel.MEDIUM,
-    val defaultPageSize: PdfPageSize = PdfPageSize.A4,
+    val defaultPageSize: PdfPageSize = PdfPageSize.FIT,
     val readerDarkMode: Boolean = false,
     val privacyAccepted: Boolean = false,
 )
@@ -54,7 +54,7 @@ class UserPreferencesRepository(private val context: Context) {
             defaultCompression = prefs[Keys.DEFAULT_COMPRESSION]?.let { runCatching { CompressionLevel.valueOf(it) }.getOrNull() }
                 ?: CompressionLevel.MEDIUM,
             defaultPageSize = prefs[Keys.DEFAULT_PAGE_SIZE]?.let { runCatching { PdfPageSize.valueOf(it) }.getOrNull() }
-                ?: PdfPageSize.A4,
+                ?: PdfPageSize.FIT,
             readerDarkMode = prefs[Keys.READER_DARK_MODE] ?: false,
             privacyAccepted = prefs[Keys.PRIVACY_ACCEPTED] ?: false,
         )

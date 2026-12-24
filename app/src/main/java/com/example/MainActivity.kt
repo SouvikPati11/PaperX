@@ -311,7 +311,7 @@ private fun PaperXRoot(
                                 onSplit = { navController.navigate(PaperXRoutes.split()) },
                                 onCompress = { navController.navigate(PaperXRoutes.compress()) },
                                 onImageToPdf = { navController.navigate(PaperXRoutes.IMAGE_TO_PDF) },
-                                onScan = { navController.navigate(PaperXRoutes.SCANNER) },
+                                onScan = { navController.navigate(PaperXRoutes.scanner()) },
                                 onRotate = { navController.navigate(PaperXRoutes.pageOrganizer("rotate")) },
                                 onReorder = { navController.navigate(PaperXRoutes.pageOrganizer("reorder")) },
                                 onEditPdf = pickOrImportForEditor,
@@ -334,7 +334,7 @@ private fun PaperXRoot(
                                 onDeletePages = { navController.navigate(PaperXRoutes.pageOrganizer("delete")) },
                                 onReorder = { navController.navigate(PaperXRoutes.pageOrganizer("reorder")) },
                                 onImageToPdf = { navController.navigate(PaperXRoutes.IMAGE_TO_PDF) },
-                                onScan = { navController.navigate(PaperXRoutes.SCANNER) },
+                                onScan = { navController.navigate(PaperXRoutes.scanner()) },
                                 onEdit = pickOrImportForEditor,
                                 onSign = { navController.navigate(PaperXRoutes.SIGNATURES) },
                                 onProtect = { navController.navigate(PaperXRoutes.protect()) },
@@ -471,13 +471,15 @@ private fun PaperXRoot(
                             PdfPreviewSaveScreen(
                                 docId = docId,
                                 initiallyUnsaved = unsaved,
+                                defaultPageSize = prefs.defaultPageSize,
                                 repository = vm.repository,
                                 onSetBusy = vm::setBusy,
                                 onPostMessage = vm::postMessage,
                                 onOpenReader = { id ->
-                                    navController.navigate(PaperXRoutes.reader(id)) {
-                                        popUpTo(PaperXRoutes.previewSave(docId, unsaved)) { inclusive = true }
-                                    }
+                                    navController.navigate(PaperXRoutes.reader(id))
+                                },
+                                onAddPageWithCamera = { id ->
+                                    navController.navigate(PaperXRoutes.scanner(appendDocId = id))
                                 },
                                 onEditPage = { id, page -> navController.navigate(PaperXRoutes.editor(id, page)) },
                                 onOrganize = { id -> navController.navigate(PaperXRoutes.pageOrganizer("reorder", id)) },
@@ -502,10 +504,15 @@ private fun PaperXRoot(
                             )
                         }
 
-                        composable(PaperXRoutes.SCANNER) {
+                        composable(
+                            route = PaperXRoutes.SCANNER,
+                            arguments = listOf(navArgument("appendDocId") { type = NavType.LongType; defaultValue = -1L }),
+                        ) { entry ->
+                            val appendDocId = entry.arguments?.getLong("appendDocId") ?: -1L
                             ScannerScreen(
                                 defaultPageSize = prefs.defaultPageSize,
                                 repository = vm.repository,
+                                appendToDocId = appendDocId,
                                 onSetBusy = vm::setBusy,
                                 onComplete = vm::showFeedback,
                                 onPostMessage = vm::postMessage,

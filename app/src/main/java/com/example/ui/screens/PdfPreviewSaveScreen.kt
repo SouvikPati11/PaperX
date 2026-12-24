@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -28,21 +29,29 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.BrandingWatermark
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
-import androidx.compose.material.icons.rounded.BrandingWatermark
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -69,9 +78,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.data.model.PdfDocumentEntity
+import com.example.data.prefs.PdfPageSize
 import com.example.data.repo.DocumentRepository
 import com.example.pdf.NativePdfRenderer
+import com.example.pdf.PdfBoxProcessor
 import com.example.ui.components.PaperXTopBar
 import com.example.ui.theme.PaperXRed
 import com.example.ui.theme.PaperXWhite
@@ -81,21 +94,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 
 /**
- * Dedicated full-screen PDF Preview & Save page replacing the old result popup dialog.
- * Shows an editable PDF filename (defaulting to PaperX_Document_XXX.pdf), responsive page
- * thumbnail grid with page numbers, tap-to-edit-page navigation, quick follow-up tool chips,
- * Save PDF / Save As / Share PDF actions, status feedback, and an unsaved-changes guard.
+ * Dedicated full-screen PDF Preview & Save page.
+ * Shows editable filename, responsive thumbnail grid reflecting true page aspect ratios,
+ * clearly visible Add Page (camera scan, image import, PDF import) and View PDF actions
+ * working seamlessly both before and after saving without losing edits or existing pages.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PdfPreviewSaveScreen(
     docId: Long,
     initiallyUnsaved: Boolean,
+    defaultPageSize: PdfPageSize = PdfPageSize.FIT,
     repository: DocumentRepository,
     onSetBusy: (String?) -> Unit,
     onPostMessage: (String) -> Unit,
     onOpenReader: (Long) -> Unit,
+    onAddPageWithCamera: (Long) -> Unit,
     onEditPage: (Long, Int) -> Unit,
     onOrganize: (Long) -> Unit,
     onWatermark: (Long) -> Unit,
@@ -109,52 +126,46 @@ fun PdfPreviewSaveScreen(
     var originalName by remember { mutableStateOf("") }
     var isSaved by remember { mutableStateOf(!initiallyUnsaved) }
     var isSaving by remember { mutableStateOf(false) }
-    var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) } // (isSuccess, msg)
+    var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var showUnsavedDialog by remember { mutableStateOf(false) }
+    var showAddPageSheet by remember { mutableStateOf(false) }
     var pageCount by remember { mutableIntStateOf(0) }
+    var pageRatios by remember { mutableStateOf<List<Float>>(emptyList()) }
     var isLocked by remember { mutableStateOf(false) }
     var renderer by remember { mutableStateOf<NativePdfRenderer?>(null) }
+    var refreshVersion by remember { mutableIntStateOf(0) }
 
-    val saveAsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/pdf"),
-    ) { destUri ->
-        val current = doc ?: return@rememberLauncherForActivityResult
-        if (destUri != null) {
-            scope.launch {
-                val res = withContext(Dispatchers.IO) {
-                    ShareExportUtils.exportToUri(context, File(current.filePath), destUri)
-                }
-                res.onSuccess {
-                    isSaved = true
-                    statusBanner = true to "Saved a copy to your chosen folder."
-                }.onFailure { err ->
-                    statusBanner = false to "Save failed: ${err.message}"
-                }
-            }
-        }
+    // Refresh document metadata and thumbnails whenever returning from Scanner / Reader / Editor
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (doc != null) refreshVersion++
     }
 
-    LaunchedEffect(docId) {
+    LaunchedEffect(docId, refreshVersion) {
         val loaded = repository.getById(docId)
         if (loaded == null) {
             onPostMessage("PDF file could not be found.")
             onBack()
             return@LaunchedEffect
         }
+        val firstLoad = doc == null
         doc = loaded
-        val stem = loaded.displayName.removeSuffix(".pdf")
-        fileNameInput = stem
-        originalName = stem
+        if (firstLoad) {
+            val stem = loaded.displayName.removeSuffix(".pdf")
+            fileNameInput = stem
+            originalName = stem
+        }
         isLocked = loaded.isPasswordProtected
 
         if (!loaded.isPasswordProtected) {
             val file = File(loaded.filePath)
-            val r = withContext(Dispatchers.IO) {
+            val newRenderer = withContext(Dispatchers.IO) {
                 runCatching { NativePdfRenderer(file) }.getOrNull()
             }
-            renderer?.close()
-            renderer = r
-            pageCount = r?.pageCount ?: loaded.pageCount
+            val old = renderer
+            renderer = newRenderer
+            old?.close()
+            pageCount = newRenderer?.pageCount ?: loaded.pageCount
+            pageRatios = newRenderer?.getPageAspectRatios().orEmpty()
         } else {
             pageCount = loaded.pageCount
         }
@@ -176,26 +187,131 @@ fun PdfPreviewSaveScreen(
     }
     BackHandler(onBack = handleBack)
 
-    val persistSave: (afterSave: ((PdfDocumentEntity) -> Unit)?) -> Unit = { afterSave ->
-        val current = doc
-        if (current != null && !isSaving) {
-            val desired = fileNameInput.trim().ifEmpty { repository.generateDefaultPdfName("PaperX_Document").removeSuffix(".pdf") }
+    val persistSave: (markSaved: Boolean, afterSave: ((PdfDocumentEntity) -> Unit)?) -> Unit =
+        { markSaved, afterSave ->
+            val current = doc
+            if (current != null && !isSaving) {
+                val desired = fileNameInput.trim()
+                    .ifEmpty { repository.generateDefaultPdfName("PaperX_Document").removeSuffix(".pdf") }
+                scope.launch {
+                    isSaving = true
+                    onSetBusy("Saving PDF…")
+                    val res = repository.renameFileAndRecord(current, desired)
+                    onSetBusy(null)
+                    isSaving = false
+                    res.onSuccess { updated ->
+                        doc = updated
+                        val stem = updated.displayName.removeSuffix(".pdf")
+                        fileNameInput = stem
+                        originalName = stem
+                        if (markSaved) {
+                            isSaved = true
+                            statusBanner = true to "Saved as ${updated.displayName}"
+                        }
+                        afterSave?.invoke(updated)
+                    }.onFailure { err ->
+                        statusBanner = false to (err.message ?: "Could not save PDF.")
+                    }
+                }
+            }
+        }
+
+    val saveAsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { destUri ->
+        val current = doc ?: return@rememberLauncherForActivityResult
+        if (destUri != null) {
             scope.launch {
-                isSaving = true
-                onSetBusy("Saving PDF…")
-                val res = repository.renameFileAndRecord(current, desired)
-                onSetBusy(null)
-                isSaving = false
-                res.onSuccess { updated ->
-                    doc = updated
-                    val stem = updated.displayName.removeSuffix(".pdf")
-                    fileNameInput = stem
-                    originalName = stem
+                val res = withContext(Dispatchers.IO) {
+                    ShareExportUtils.exportToUri(context, File(current.filePath), destUri)
+                }
+                res.onSuccess {
                     isSaved = true
-                    statusBanner = true to "Saved as ${updated.displayName}"
-                    afterSave?.invoke(updated)
+                    statusBanner = true to "Saved a copy to your chosen folder."
                 }.onFailure { err ->
-                    statusBanner = false to (err.message ?: "Could not save PDF.")
+                    statusBanner = false to "Save failed: ${err.message}"
+                }
+            }
+        }
+    }
+
+    val appendImagesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25),
+    ) { uris ->
+        val current = doc ?: return@rememberLauncherForActivityResult
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                onSetBusy("Adding ${uris.size} ${if (uris.size == 1) "image" else "images"}…")
+                val tempFiles = withContext(Dispatchers.IO) {
+                    uris.mapIndexedNotNull { idx, uri ->
+                        val tmp = File(repository.tempDir, "append_img_${System.currentTimeMillis()}_$idx.jpg")
+                        tmp.parentFile?.mkdirs()
+                        runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(tmp).use { output -> input.copyTo(output) }
+                            }
+                            tmp.takeIf { it.exists() && it.length() > 0L }
+                        }.getOrNull()
+                    }
+                }
+                val targetFile = File(current.filePath)
+                val appendRes = if (tempFiles.isNotEmpty()) {
+                    PdfBoxProcessor.appendImagesToPdf(
+                        existingPdf = targetFile,
+                        imageFiles = tempFiles,
+                        pageSize = defaultPageSize,
+                        output = targetFile,
+                    )
+                } else {
+                    Result.failure(IllegalStateException("Could not read selected images."))
+                }
+                tempFiles.forEach { runCatching { it.delete() } }
+                onSetBusy(null)
+                appendRes.onSuccess {
+                    val refreshed = repository.refreshDocumentFile(current)
+                    doc = refreshed
+                    refreshVersion++
+                    statusBanner = true to "Added ${tempFiles.size} ${if (tempFiles.size == 1) "page" else "pages"}. Total: ${refreshed.pageCount}."
+                }.onFailure { err ->
+                    statusBanner = false to (err.message ?: "Failed to add images.")
+                }
+            }
+        }
+    }
+
+    val appendPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val current = doc ?: return@rememberLauncherForActivityResult
+        if (uri != null) {
+            scope.launch {
+                onSetBusy("Appending PDF pages…")
+                val tmpPdf = File(repository.tempDir, "append_doc_${System.currentTimeMillis()}.pdf")
+                val copyOk = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(tmpPdf).use { output -> input.copyTo(output) }
+                        }
+                        tmpPdf.exists() && tmpPdf.length() > 0L
+                    }.getOrDefault(false)
+                }
+                if (!copyOk) {
+                    onSetBusy(null)
+                    tmpPdf.delete()
+                    statusBanner = false to "Could not read selected PDF."
+                    return@launch
+                }
+                val targetFile = File(current.filePath)
+                val mergeRes = PdfBoxProcessor.appendPdfToPdf(targetFile, tmpPdf, targetFile)
+                tmpPdf.delete()
+                onSetBusy(null)
+                mergeRes.onSuccess {
+                    val refreshed = repository.refreshDocumentFile(current)
+                    doc = refreshed
+                    refreshVersion++
+                    statusBanner = true to "Appended PDF pages. Total: ${refreshed.pageCount}."
+                }.onFailure { err ->
+                    statusBanner = false to (err.message ?: "Failed to append PDF.")
                 }
             }
         }
@@ -210,19 +326,19 @@ fun PdfPreviewSaveScreen(
             title = "Preview & Save PDF",
             onBack = handleBack,
             actions = {
-                doc?.let { current ->
+                doc?.let {
                     TextButton(
-                        onClick = { persistSave { onOpenReader(it.id) } },
+                        onClick = { persistSave(isSaved) { updated -> onOpenReader(updated.id) } },
                         modifier = Modifier.testTag("preview_open_reader_btn"),
                     ) {
                         Icon(
                             Icons.AutoMirrored.Rounded.MenuBook,
-                            contentDescription = "Open in reader",
+                            contentDescription = "View PDF in reader",
                             tint = PaperXWhite,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("Read", color = PaperXWhite)
+                        Text("View", color = PaperXWhite)
                     }
                 }
             },
@@ -234,7 +350,7 @@ fun PdfPreviewSaveScreen(
                 CircularProgressIndicator(color = PaperXRed)
             }
         } else {
-            // Editable Title & Document Info
+            // Editable Filename + Metadata + Status Banner
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 1.dp,
@@ -309,33 +425,69 @@ fun PdfPreviewSaveScreen(
                 }
             }
 
-            // Quick Follow-Up Tools Strip (Chained Workflow!)
+            // Prominent Add Page + View PDF primary action row (available before and after saving)
             if (!isLocked) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { showAddPageSheet = true },
+                        enabled = !isSaving,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.2.dp, PaperXRed),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("preview_add_page_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = PaperXRed, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Page", color = PaperXRed, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { persistSave(isSaved) { updated -> onOpenReader(updated.id) } },
+                        enabled = !isSaving,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("preview_view_pdf_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("View PDF", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+
+                // Secondary Quick Tools strip
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(bottom = 8.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item {
-                        PreviewActionChip("Organize & Add", Icons.Rounded.AutoAwesomeMotion, "preview_chip_organize") {
-                            persistSave { onOrganize(it.id) }
+                        PreviewActionChip("Organize", Icons.Rounded.AutoAwesomeMotion, "preview_chip_organize") {
+                            persistSave(isSaved) { onOrganize(it.id) }
                         }
                     }
                     item {
-                        PreviewActionChip("Watermark", Icons.Rounded.BrandingWatermark, "preview_chip_watermark") {
-                            persistSave { onWatermark(it.id) }
+                        PreviewActionChip("Watermark", Icons.AutoMirrored.Rounded.BrandingWatermark, "preview_chip_watermark") {
+                            persistSave(isSaved) { onWatermark(it.id) }
                         }
                     }
                     item {
                         PreviewActionChip("Edit Page 1", Icons.Rounded.Edit, "preview_chip_edit") {
-                            persistSave { onEditPage(it.id, 0) }
+                            persistSave(isSaved) { onEditPage(it.id, 0) }
                         }
                     }
                     item {
                         PreviewActionChip("Save As…", Icons.Rounded.FolderOpen, "preview_chip_save_as") {
-                            persistSave { updated ->
+                            persistSave(true) { updated ->
                                 saveAsLauncher.launch(updated.displayName)
                             }
                         }
@@ -343,7 +495,7 @@ fun PdfPreviewSaveScreen(
                 }
             }
 
-            // Responsive Page Thumbnail Grid
+            // Responsive Page Thumbnail Grid using true page aspect ratios
             if (isLocked) {
                 Box(
                     modifier = Modifier
@@ -362,7 +514,7 @@ fun PdfPreviewSaveScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Save or share it safely, or tap Read to unlock it with your password.",
+                            text = "Save or share it safely, or tap View to unlock it with your password.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -372,16 +524,18 @@ fun PdfPreviewSaveScreen(
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 148.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(pageCount, key = { it }) { idx ->
+                    items(pageCount, key = { "${refreshVersion}_$it" }) { idx ->
+                        val ratio = pageRatios.getOrNull(idx) ?: 1.414f
                         PreviewThumbnailCard(
                             pageIndex = idx,
+                            heightOverWidth = ratio,
                             renderer = renderer,
                             onTapPage = {
-                                persistSave { updated -> onEditPage(updated.id, idx) }
+                                persistSave(isSaved) { updated -> onEditPage(updated.id, idx) }
                             },
                         )
                     }
@@ -403,7 +557,7 @@ fun PdfPreviewSaveScreen(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            persistSave { updated ->
+                            persistSave(true) { updated ->
                                 ShareExportUtils.sharePdf(
                                     context = context,
                                     file = File(updated.filePath),
@@ -423,7 +577,7 @@ fun PdfPreviewSaveScreen(
                         Text("Share PDF", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Button(
-                        onClick = { persistSave(null) },
+                        onClick = { persistSave(true, null) },
                         enabled = !isSaving,
                         colors = ButtonDefaults.buttonColors(containerColor = PaperXRed),
                         shape = RoundedCornerShape(14.dp),
@@ -441,6 +595,65 @@ fun PdfPreviewSaveScreen(
         }
     }
 
+    if (showAddPageSheet) {
+        ModalBottomSheet(onDismissRequest = { showAddPageSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Text("Add Page to PDF", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "New pages are appended to this PDF while preserving all existing pages and edits.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(14.dp))
+                AddPageOptionRow(
+                    icon = Icons.Rounded.CameraAlt,
+                    title = "Scan with Camera",
+                    subtitle = "Capture, detect edges, crop & filter new pages",
+                    tag = "add_page_camera_opt",
+                    onClick = {
+                        showAddPageSheet = false
+                        persistSave(isSaved) { updated -> onAddPageWithCamera(updated.id) }
+                    },
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                AddPageOptionRow(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    title = "Import Images",
+                    subtitle = "Add high-resolution photos from your device",
+                    tag = "add_page_images_opt",
+                    onClick = {
+                        showAddPageSheet = false
+                        persistSave(isSaved) {
+                            appendImagesLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        }
+                    },
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                AddPageOptionRow(
+                    icon = Icons.Rounded.PictureAsPdf,
+                    title = "Import PDF Pages",
+                    subtitle = "Append pages from another PDF document",
+                    tag = "add_page_pdf_opt",
+                    onClick = {
+                        showAddPageSheet = false
+                        persistSave(isSaved) {
+                            appendPdfLauncher.launch(arrayOf("application/pdf"))
+                        }
+                    },
+                )
+            }
+        }
+    }
+
     if (showUnsavedDialog) {
         AlertDialog(
             onDismissRequest = { showUnsavedDialog = false },
@@ -454,7 +667,7 @@ fun PdfPreviewSaveScreen(
                 Button(
                     onClick = {
                         showUnsavedDialog = false
-                        persistSave { onBack() }
+                        persistSave(true) { onBack() }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = PaperXRed),
                 ) { Text("Save & Exit") }
@@ -468,6 +681,40 @@ fun PdfPreviewSaveScreen(
                 ) { Text("Leave Anyway") }
             },
         )
+    }
+}
+
+@Composable
+private fun AddPageOptionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 4.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            color = PaperXRed.copy(alpha = 0.12f),
+            shape = CircleShape,
+            modifier = Modifier.size(44.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = PaperXRed, modifier = Modifier.size(22.dp))
+            }
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -502,6 +749,7 @@ private fun PreviewActionChip(
 @Composable
 private fun PreviewThumbnailCard(
     pageIndex: Int,
+    heightOverWidth: Float,
     renderer: NativePdfRenderer?,
     onTapPage: () -> Unit,
 ) {
@@ -510,6 +758,7 @@ private fun PreviewThumbnailCard(
         val r = renderer ?: return@LaunchedEffect
         bitmap = withContext(Dispatchers.IO) { r.renderPage(pageIndex, targetWidthPx = 420) }
     }
+    val thumbRatio = (1f / heightOverWidth.coerceAtLeast(0.25f)).coerceIn(0.5f, 1.8f)
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -526,7 +775,7 @@ private fun PreviewThumbnailCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(0.75f)
+                    .aspectRatio(thumbRatio)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.White),
                 contentAlignment = Alignment.Center,
@@ -536,7 +785,7 @@ private fun PreviewThumbnailCard(
                     Image(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = "Preview page ${pageIndex + 1}, tap to edit",
-                        contentScale = ContentScale.Fit,
+                        contentScale = ContentScale.FillWidth,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {

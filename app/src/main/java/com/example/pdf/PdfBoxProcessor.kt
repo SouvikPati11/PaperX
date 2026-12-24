@@ -24,8 +24,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 class PdfPasswordRequiredException(message: String = "Password required") : Exception(message)
 
@@ -292,9 +294,64 @@ object PdfBoxProcessor {
         }
     }
 
+    /** Maps [WatermarkFontStyle] to an embedded standard PDF Type-1 font. */
+    private fun resolveWatermarkFont(style: WatermarkFontStyle): PDType1Font = when (style) {
+        WatermarkFontStyle.HELVETICA -> PDType1Font.HELVETICA
+        WatermarkFontStyle.HELVETICA_BOLD -> PDType1Font.HELVETICA_BOLD
+        WatermarkFontStyle.HELVETICA_OBLIQUE -> PDType1Font.HELVETICA_OBLIQUE
+        WatermarkFontStyle.TIMES_ROMAN -> PDType1Font.TIMES_ROMAN
+        WatermarkFontStyle.TIMES_BOLD -> PDType1Font.TIMES_BOLD
+        WatermarkFontStyle.COURIER_BOLD -> PDType1Font.COURIER_BOLD
+    }
+
+    /**
+     * Resolves normalized top-left visual anchor coordinates `(vx, vy)` in `[0..1]` for
+     * every watermark instance. Shared by both PDF export and Compose live preview so
+     * placement matches 1:1 on portrait, landscape, and rotated pages.
+     */
+    fun resolveWatermarkCenters(config: WatermarkConfig): List<Pair<Float, Float>> {
+        return when (config.effectiveStyle) {
+            WatermarkStyle.SIMPLE_TEXT -> listOf(Pair(0.5f, 0.5f))
+            WatermarkStyle.DIAGONAL -> listOf(Pair(0.5f, 0.5f))
+            WatermarkStyle.CENTER -> listOf(Pair(0.5f, 0.5f))
+            WatermarkStyle.CORNER -> when (config.position) {
+                WatermarkPosition.TOP_LEFT -> listOf(Pair(0.22f, 0.12f))
+                WatermarkPosition.TOP_RIGHT -> listOf(Pair(0.78f, 0.12f))
+                WatermarkPosition.BOTTOM_LEFT -> listOf(Pair(0.22f, 0.88f))
+                WatermarkPosition.BOTTOM_RIGHT -> listOf(Pair(0.78f, 0.88f))
+                else -> listOf(Pair(0.78f, 0.88f))
+            }
+            WatermarkStyle.CUSTOM -> listOf(
+                Pair(
+                    config.customXNorm.coerceIn(0.05f, 0.95f),
+                    config.customYNorm.coerceIn(0.05f, 0.95f),
+                ),
+            )
+            WatermarkStyle.TILED -> {
+                val step = config.tileSpacingNorm.coerceIn(0.18f, 0.55f)
+                val centers = mutableListOf<Pair<Float, Float>>()
+                var row = 0
+                var y = step * 0.5f
+                while (y <= 0.96f) {
+                    val xOffset = if (row % 2 == 1) step * 0.5f else 0f
+                    var x = step * 0.5f + xOffset
+                    while (x <= 0.96f) {
+                        centers.add(Pair(x.coerceIn(0.08f, 0.92f), y.coerceIn(0.08f, 0.92f)))
+                        x += step
+                    }
+                    y += step
+                    row++
+                }
+                centers.ifEmpty { listOf(Pair(0.5f, 0.5f)) }
+            }
+        }
+    }
+
     /**
      * Permanently embeds a text watermark onto all or selected pages using PDFBox content streams.
-     * Preserves original vector text, graphics, fonts, and embedded images.
+     * Supports Simple Text, Diagonal, Tiled (with configurable spacing), Center, Corner, and
+     * Custom Position across all standard font styles. Preserves original vector text, graphics,
+     * and embedded images (including full-bleed image-based scanned PDFs).
      */
     suspend fun applyWatermark(
         input: File,
@@ -307,16 +364,18 @@ object PdfBoxProcessor {
             require(safeText.isNotEmpty()) { "Enter watermark text." }
             output.parentFile?.mkdirs()
 
-            val font = PDType1Font.HELVETICA_BOLD
+            val font = resolveWatermarkFont(config.fontStyle)
             val fontSize = config.fontSizePt.coerceIn(10f, 120f)
             val textWidthPt = (font.getStringWidth(safeText) / 1000f) * fontSize
-            val textHeightPt = fontSize * 0.72f
+            val capHeightFactor = ((font.fontDescriptor?.capHeight ?: 700f) / 1000f).coerceIn(0.55f, 0.85f)
+            val textHeightPt = fontSize * capHeightFactor
             val alpha = config.opacity.coerceIn(0.05f, 1f)
             val c = config.colorArgb
-            val r = Color.red(c)
-            val g = Color.green(c)
-            val b = Color.blue(c)
+            val r = Color.red(c) / 255f
+            val g = Color.green(c) / 255f
+            val b = Color.blue(c) / 255f
             val angleRad = Math.toRadians(config.rotationDegrees.toDouble())
+            val centers = resolveWatermarkCenters(config)
 
             loadDocument(input, password).use { doc ->
                 val gs = PDExtendedGraphicsState().apply {
@@ -332,21 +391,6 @@ object PdfBoxProcessor {
                     val oy = box.lowerLeftY
                     val rotation = ((page.rotation % 360) + 360) % 360
 
-                    val centers = when (config.position) {
-                        WatermarkPosition.CENTER -> listOf(Pair(0.5f, 0.5f))
-                        WatermarkPosition.TOP_LEFT -> listOf(Pair(0.22f, 0.14f))
-                        WatermarkPosition.TOP_RIGHT -> listOf(Pair(0.78f, 0.14f))
-                        WatermarkPosition.BOTTOM_LEFT -> listOf(Pair(0.22f, 0.86f))
-                        WatermarkPosition.BOTTOM_RIGHT -> listOf(Pair(0.78f, 0.86f))
-                        WatermarkPosition.TILED -> listOf(
-                            Pair(0.22f, 0.18f), Pair(0.78f, 0.18f),
-                            Pair(0.50f, 0.36f),
-                            Pair(0.22f, 0.54f), Pair(0.78f, 0.54f),
-                            Pair(0.50f, 0.72f),
-                            Pair(0.22f, 0.88f), Pair(0.78f, 0.88f),
-                        )
-                    }
-
                     PDPageContentStream(
                         doc,
                         page,
@@ -360,7 +404,13 @@ object PdfBoxProcessor {
                         for ((vx, vy) in centers) {
                             val (px, py) = visualToPdfPoint(vx, vy, ox, oy, pw, ph, rotation)
                             val matrix = Matrix.getTranslateInstance(px, py)
-                            matrix.concatenate(Matrix.getRotateInstance(angleRad + Math.toRadians(rotation.toDouble()), 0f, 0f))
+                            matrix.concatenate(
+                                Matrix.getRotateInstance(
+                                    angleRad + Math.toRadians(rotation.toDouble()),
+                                    0f,
+                                    0f,
+                                ),
+                            )
                             matrix.concatenate(Matrix.getTranslateInstance(-textWidthPt / 2f, -textHeightPt / 2f))
                             cs.beginText()
                             cs.setFont(font, fontSize)
@@ -457,25 +507,55 @@ object PdfBoxProcessor {
         }
     }
 
+    /**
+     * Attempts zero-generation-loss embedding directly from raw image bytes when the image
+     * is unmodified, EXIF-upright, and fits within [maxDimension]. Avoids any decode/re-encode
+     * JPEG degradation on original camera captures and imported photos.
+     */
+    private fun tryEmbedOriginalBytes(
+        doc: PDDocument,
+        file: File,
+        pageSize: PdfPageSize,
+        maxDimension: Int,
+    ): Boolean {
+        if (!file.exists() || file.length() <= 0L) return false
+        if (ImageFilterPipeline.readExifRotation(file) != 0) return false
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0 || max(w, h) > (maxDimension * 1.15f).roundToInt()) return false
+
+        val mime = bounds.outMimeType?.lowercase().orEmpty()
+        if (mime != "image/jpeg" && mime != "image/jpg" && mime != "image/png") return false
+
+        val pdImage = runCatching {
+            PDImageXObject.createFromFileByContent(file, doc)
+        }.getOrNull() ?: return false
+        addImagePageToDocument(doc, pdImage, w, h, pageSize)
+        return true
+    }
+
     suspend fun imagesToPdf(
         imageFiles: List<File>,
         pageSize: PdfPageSize,
         output: File,
-        applyQuality: Int = 95,
-        maxDimension: Int = 4200,
+        applyQuality: Int = 97,
+        maxDimension: Int = 4800,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(imageFiles.isNotEmpty()) { "Select at least one image." }
             output.parentFile?.mkdirs()
             PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 for (imgFile in imageFiles) {
+                    if (tryEmbedOriginalBytes(doc, imgFile, pageSize, maxDimension)) continue
                     val bmp = ImageFilterPipeline.decodeSampledBitmap(imgFile, maxDimension = maxDimension)
                         ?: continue
                     try {
                         val pdImage = JPEGFactory.createFromImage(
                             doc,
                             bmp,
-                            (applyQuality / 100f).coerceIn(0.4f, 0.96f),
+                            (applyQuality / 100f).coerceIn(0.4f, 0.97f),
                         )
                         addImagePageToDocument(doc, pdImage, bmp.width, bmp.height, pageSize)
                     } finally {
@@ -491,8 +571,9 @@ object PdfBoxProcessor {
 
     /**
      * Converts scanned pages directly into a PDF in a SINGLE encoding pass (no intermediate
-     * JPEG re-compression). Preserves full native cropped resolution up to [exportQuality.maxDimension]
-     * and embeds monochrome B&W scans losslessly when [exportQuality.losslessBw] is enabled.
+     * JPEG re-compression). Embeds unmodified ORIGINAL scans directly from disk bytes when
+     * upright, preserves full native cropped resolution up to [exportQuality.maxDimension], and
+     * embeds monochrome B&W scans losslessly when [exportQuality.losslessBw] is enabled.
      */
     suspend fun scannedPagesToPdf(
         pages: List<ScannedPage>,
@@ -507,6 +588,24 @@ object PdfBoxProcessor {
             tempDir.mkdirs()
             PDDocument(MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                 pages.forEachIndexed { idx, scanned ->
+                    val isUnmodified = scanned.filter == ScanFilter.ORIGINAL &&
+                        ((scanned.rotationDegrees % 360) == 0) &&
+                        scanned.cropRect.isFullPage &&
+                        (scanned.cropQuad == null || scanned.cropQuad.isFullPage) &&
+                        abs(scanned.brightness) <= 0.5f &&
+                        abs(scanned.contrast - 1f) <= 0.01f
+
+                    if (isUnmodified &&
+                        tryEmbedOriginalBytes(
+                            doc = doc,
+                            file = File(scanned.originalPath),
+                            pageSize = pageSize,
+                            maxDimension = exportQuality.maxDimension,
+                        )
+                    ) {
+                        return@forEachIndexed
+                    }
+
                     val bmp = ImageFilterPipeline.renderProcessedPage(
                         page = scanned,
                         maxDimension = exportQuality.maxDimension,
@@ -518,7 +617,7 @@ object PdfBoxProcessor {
                             JPEGFactory.createFromImage(
                                 doc,
                                 bmp,
-                                (exportQuality.jpegQuality / 100f).coerceIn(0.4f, 0.96f),
+                                (exportQuality.jpegQuality / 100f).coerceIn(0.4f, 0.97f),
                             )
                         }
                         addImagePageToDocument(doc, pdImage, bmp.width, bmp.height, pageSize)
@@ -528,6 +627,85 @@ object PdfBoxProcessor {
                 }
                 require(doc.numberOfPages > 0) { "Could not encode any scanned pages." }
                 doc.save(output)
+            }
+            output
+        }
+    }
+
+    /**
+     * Appends one or more image files directly to the end of [existingPdf], preserving every
+     * existing page, vector graphic, watermark, annotation, and image quality.
+     */
+    suspend fun appendImagesToPdf(
+        existingPdf: File,
+        imageFiles: List<File>,
+        pageSize: PdfPageSize = PdfPageSize.FIT,
+        output: File,
+        applyQuality: Int = 97,
+        maxDimension: Int = 4800,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(imageFiles.isNotEmpty()) { "Select at least one image to add." }
+            output.parentFile?.mkdirs()
+            val tempTarget = if (output.absolutePath == existingPdf.absolutePath) {
+                File(output.parentFile, "${output.nameWithoutExtension}_append_tmp.pdf")
+            } else {
+                output
+            }
+            loadDocument(existingPdf, null).use { doc ->
+                val initialPages = doc.numberOfPages
+                for (imgFile in imageFiles) {
+                    if (tryEmbedOriginalBytes(doc, imgFile, pageSize, maxDimension)) continue
+                    val bmp = ImageFilterPipeline.decodeSampledBitmap(imgFile, maxDimension = maxDimension)
+                        ?: continue
+                    try {
+                        val pdImage = JPEGFactory.createFromImage(
+                            doc,
+                            bmp,
+                            (applyQuality / 100f).coerceIn(0.4f, 0.97f),
+                        )
+                        addImagePageToDocument(doc, pdImage, bmp.width, bmp.height, pageSize)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+                require(doc.numberOfPages > initialPages) { "Could not add any selected images." }
+                doc.save(tempTarget)
+            }
+            if (tempTarget.absolutePath != output.absolutePath) {
+                tempTarget.copyTo(output, overwrite = true)
+                tempTarget.delete()
+            }
+            output
+        }
+    }
+
+    /**
+     * Appends all pages of [pdfToAppend] onto the end of [existingPdf], preserving every
+     * existing page, annotation, rotation, and image quality in both documents.
+     */
+    suspend fun appendPdfToPdf(
+        existingPdf: File,
+        pdfToAppend: File,
+        output: File,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(existingPdf.exists() && pdfToAppend.exists()) { "PDF file not found." }
+            output.parentFile?.mkdirs()
+            val tempTarget = if (output.absolutePath == existingPdf.absolutePath) {
+                File(output.parentFile, "${output.nameWithoutExtension}_merge_tmp.pdf")
+            } else {
+                output
+            }
+            val merger = PDFMergerUtility().apply {
+                destinationFileName = tempTarget.absolutePath
+                addSource(existingPdf)
+                addSource(pdfToAppend)
+            }
+            merger.mergeDocuments(MemoryUsageSetting.setupTempFileOnly())
+            if (tempTarget.absolutePath != output.absolutePath) {
+                tempTarget.copyTo(output, overwrite = true)
+                tempTarget.delete()
             }
             output
         }

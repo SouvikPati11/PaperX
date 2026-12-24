@@ -10,7 +10,7 @@ object PaperXRoutes {
     const val READER = "reader/{docId}"
     const val EDITOR = "editor/{docId}?page={page}"
     const val PREVIEW_SAVE = "preview_save/{docId}?unsaved={unsaved}"
-    const val SCANNER = "scanner"
+    const val SCANNER = "scanner?appendDocId={appendDocId}"
     const val MERGE = "tool_merge"
     const val SPLIT = "tool_split?docId={docId}"
     const val COMPRESS = "tool_compress?docId={docId}"
@@ -23,6 +23,7 @@ object PaperXRoutes {
     const val LICENSES = "licenses"
     const val DATA_SAFETY = "data_safety"
 
+    fun scanner(appendDocId: Long = -1L) = "scanner?appendDocId=$appendDocId"
     fun reader(docId: Long) = "reader/$docId"
     fun editor(docId: Long, page: Int = 0) = "editor/$docId?page=$page"
     fun previewSave(docId: Long, unsaved: Boolean = true) = "preview_save/$docId?unsaved=$unsaved"

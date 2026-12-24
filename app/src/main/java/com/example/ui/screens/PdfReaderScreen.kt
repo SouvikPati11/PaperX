@@ -141,9 +141,9 @@ fun PdfReaderScreen(
     val renderTargetWidth by remember {
         derivedStateOf {
             when {
-                scale >= 2.2f -> 2200
-                scale >= 1.4f -> 1680
-                else -> 1240
+                scale >= 2.2f -> 2800
+                scale >= 1.4f -> 1920
+                else -> 1280
             }
         }
     }
@@ -329,8 +329,9 @@ fun PdfReaderScreen(
                                 translationX = offsetX,
                             )
                             .testTag("reader_continuous_list"),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(count = pageCount, key = { it }) { pageIndex ->
                             val heightOverWidth = aspectRatios.getOrNull(pageIndex) ?: 1.414f
@@ -648,7 +649,7 @@ private fun ContinuousPdfPageItem(
     targetWidthPx: Int,
     colorFilter: ColorFilter?,
 ) {
-    val widthOverHeight = (1f / heightOverWidth.coerceAtLeast(0.35f)).coerceIn(0.4f, 2.2f)
+    val widthOverHeight = (1f / heightOverWidth.coerceAtLeast(0.15f)).coerceIn(0.2f, 5.0f)
     var bitmap by remember(renderer, pageIndex) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(renderer, pageIndex, targetWidthPx) {
@@ -660,7 +661,7 @@ private fun ContinuousPdfPageItem(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(widthOverHeight)
-            .shadow(4.dp, RoundedCornerShape(4.dp))
+            .shadow(3.dp, RoundedCornerShape(2.dp))
             .background(Color.White),
         contentAlignment = Alignment.Center,
     ) {
@@ -669,7 +670,7 @@ private fun ContinuousPdfPageItem(
             Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = "PDF page ${pageIndex + 1} of $totalPages",
-                contentScale = ContentScale.Fit,
+                contentScale = ContentScale.FillWidth,
                 colorFilter = colorFilter,
                 modifier = Modifier.fillMaxSize(),
             )

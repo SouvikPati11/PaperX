@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.camera.core.ImageProxy
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -14,18 +15,29 @@ import kotlin.math.roundToInt
  * Works on both captured bitmaps and live CameraX Y-plane preview frames.
  */
 object DocumentEdgeDetector {
-    private const val ANALYSIS_MAX_DIM = 180
+    private const val ANALYSIS_MAX_DIM = 256
     private const val MIN_AREA_FRACTION = 0.14f
-    private const val MAX_AREA_FRACTION = 0.96f
+    private const val MAX_AREA_FRACTION = 0.94f
     private const val MIN_SIDE_FRACTION = 0.18f
+    private const val MIN_INTERIOR_ANGLE_DEG = 42.0
+    private const val MAX_INTERIOR_ANGLE_DEG = 138.0
+    private const val MIN_EDGE_SUPPORT_RATIO = 0.45f
+    private const val MIN_MEAN_EDGE_GRADIENT = 14f
+
+    /** Result of analyzing a live camera frame, carrying rotated frame dimensions for overlay mapping. */
+    data class LiveDetectionResult(
+        val quad: DocumentQuad?,
+        val frameWidth: Int,
+        val frameHeight: Int,
+    )
 
     /**
-     * Detects the dominant document quadrilateral in [bitmap], or null if no clear
-     * document boundary is found.
+     * Detects the dominant document quadrilateral in [bitmap], or null if no clear,
+     * high-confidence document boundary is found.
      */
     fun detectDocumentQuad(bitmap: Bitmap): DocumentQuad? {
         if (bitmap.width < 16 || bitmap.height < 16) return null
-        val scale = ANALYSIS_MAX_DIM.toFloat() / max(bitmap.width, bitmap.height).toFloat()
+        val scale = min(1f, ANALYSIS_MAX_DIM.toFloat() / max(bitmap.width, bitmap.height).toFloat())
         val w = max(16, (bitmap.width * scale).roundToInt())
         val h = max(16, (bitmap.height * scale).roundToInt())
         val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, w, h, true) else bitmap
@@ -45,20 +57,22 @@ object DocumentEdgeDetector {
 
     /**
      * Detects a document quadrilateral directly from a CameraX YUV_420_888 [ImageProxy]
-     * Y-plane, accounting for [ImageProxy.ImageInfo.rotationDegrees].
+     * Y-plane, accounting for [ImageProxy.ImageInfo.rotationDegrees], and returns rotated
+     * frame dimensions so callers can align overlays precisely with PreviewView.
      */
-    fun detectFromImageProxy(image: ImageProxy): DocumentQuad? {
-        val plane = image.planes.firstOrNull() ?: return null
+    fun detectFromImageProxyWithInfo(image: ImageProxy): LiveDetectionResult {
+        val plane = image.planes.firstOrNull()
+            ?: return LiveDetectionResult(null, image.width, image.height)
         val buffer = plane.buffer
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
         val srcW = image.width
         val srcH = image.height
-        if (srcW < 16 || srcH < 16) return null
-
         val rotation = ((image.imageInfo.rotationDegrees % 360) + 360) % 360
         val outBaseW = if (rotation == 90 || rotation == 270) srcH else srcW
         val outBaseH = if (rotation == 90 || rotation == 270) srcW else srcH
+        if (srcW < 16 || srcH < 16) return LiveDetectionResult(null, outBaseW, outBaseH)
+
         val scale = min(1f, ANALYSIS_MAX_DIM.toFloat() / max(outBaseW, outBaseH).toFloat())
         val w = max(16, (outBaseW * scale).roundToInt())
         val h = max(16, (outBaseH * scale).roundToInt())
@@ -84,80 +98,144 @@ object DocumentEdgeDetector {
                 }
             }
         }
-        return detectFromLuminance(luma, w, h)
+        return LiveDetectionResult(
+            quad = detectFromLuminance(luma, w, h),
+            frameWidth = outBaseW,
+            frameHeight = outBaseH,
+        )
+    }
+
+    /** Backwards-compatible convenience wrapper for CameraX [ImageProxy]. */
+    fun detectFromImageProxy(image: ImageProxy): DocumentQuad? =
+        detectFromImageProxyWithInfo(image).quad
+
+    /**
+     * Maps a normalized [quad] in camera-frame coordinates ([frameWidth] x [frameHeight])
+     * into viewport pixel coordinates ([viewWidth] x [viewHeight]) accounting for
+     * `PreviewView.ScaleType.FILL_CENTER` center-cropping (or `FIT_CENTER` letterboxing).
+     */
+    fun mapNormalizedQuadToViewport(
+        quad: DocumentQuad,
+        frameWidth: Int,
+        frameHeight: Int,
+        viewWidth: Float,
+        viewHeight: Float,
+        isFillCenter: Boolean = true,
+    ): DocumentQuad {
+        if (frameWidth <= 0 || frameHeight <= 0 || viewWidth <= 0f || viewHeight <= 0f) {
+            return quad
+        }
+        val scale = if (isFillCenter) {
+            max(viewWidth / frameWidth.toFloat(), viewHeight / frameHeight.toFloat())
+        } else {
+            min(viewWidth / frameWidth.toFloat(), viewHeight / frameHeight.toFloat())
+        }
+        val scaledW = frameWidth * scale
+        val scaledH = frameHeight * scale
+        val offsetX = (viewWidth - scaledW) * 0.5f
+        val offsetY = (viewHeight - scaledH) * 0.5f
+
+        fun mapPt(pt: NormalizedPoint): NormalizedPoint {
+            val px = pt.x * scaledW + offsetX
+            val py = pt.y * scaledH + offsetY
+            return NormalizedPoint(px / viewWidth, py / viewHeight)
+        }
+
+        return DocumentQuad(
+            topLeft = mapPt(quad.topLeft),
+            topRight = mapPt(quad.topRight),
+            bottomRight = mapPt(quad.bottomRight),
+            bottomLeft = mapPt(quad.bottomLeft),
+        )
     }
 
     /**
-     * Core luminance-based document detector. Uses a smooth 3x3 box filter,
-     * background-border brightness contrast + Otsu threshold, largest foreground
-     * connected component, and extreme-corner quadrilateral fitting.
+     * Core luminance-based document detector.
+     * Applies smoothing, background-border contrast + Otsu thresholding, morphological
+     * opening/closing to suppress noise & thin shadows, largest connected-component quad
+     * fitting, geometric angle checks, and gradient edge-alignment verification so cluttered
+     * tables or blank surfaces return `null` instead of false-positive rectangles.
      */
     internal fun detectFromLuminance(rawLuma: IntArray, width: Int, height: Int): DocumentQuad? {
-        if (width < 12 || height < 12) return null
+        if (width < 16 || height < 16) return null
         val smooth = boxBlur3x3(rawLuma, width, height)
         val borderStats = computeBorderLuminance(smooth, width, height)
+        val gradMag = computeGradientMagnitude(smooth, width, height)
         val otsu = computeOtsuThreshold(smooth)
 
-        // Check whether the document appears brighter than the surrounding surface.
-        val brightMask = BooleanArray(width * height)
-        val brightThreshold = max(otsu, (borderStats.median + 22).coerceAtMost(245))
-        var brightCount = 0
-        for (i in smooth.indices) {
-            if (smooth[i] >= brightThreshold) {
-                brightMask[i] = true
-                brightCount++
-            }
-        }
-        val brightFraction = brightCount.toFloat() / smooth.size.toFloat()
+        // Reject completely flat / uniform frames early
+        if (computeGlobalRange(smooth) < 28) return null
 
-        // Try bright foreground component first (most real-world scans).
-        val quadFromBright = if (brightFraction in 0.12f..0.94f) {
-            extractLargestQuad(brightMask, width, height)
-        } else {
-            null
-        }
-        if (quadFromBright != null && isValidConvexQuad(quadFromBright)) {
-            return quadFromBright
-        }
+        // Candidate 1: bright paper over darker desk/surface (most real-world scans).
+        val brightThreshold = max(otsu, (borderStats.median + 24).coerceAtMost(245))
+        val brightCandidate = runMaskCandidate(
+            smooth = smooth,
+            width = width,
+            height = height,
+            gradMag = gradMag,
+        ) { lum -> lum >= brightThreshold }
+        if (brightCandidate != null) return brightCandidate
 
-        // Fallback: contrast deviation from border luminance (handles colored pages or mid-tone desks).
-        val diffMask = BooleanArray(width * height)
-        var diffCount = 0
-        val diffThreshold = max(28, (borderStats.mad * 2.5f).roundToInt())
-        for (i in smooth.indices) {
-            if (abs(smooth[i] - borderStats.median) >= diffThreshold) {
-                diffMask[i] = true
-                diffCount++
-            }
-        }
-        val diffFraction = diffCount.toFloat() / smooth.size.toFloat()
-        if (diffFraction in 0.12f..0.94f) {
-            val quadFromDiff = extractLargestQuad(diffMask, width, height)
-            if (quadFromDiff != null && isValidConvexQuad(quadFromDiff)) {
-                return quadFromDiff
-            }
+        // Candidate 2: colored/tinted paper contrasting against a uniform background border.
+        val diffThreshold = max(32, (borderStats.mad * 2.8f).roundToInt())
+        if (borderStats.mad <= 26f) {
+            val diffCandidate = runMaskCandidate(
+                smooth = smooth,
+                width = width,
+                height = height,
+                gradMag = gradMag,
+            ) { lum -> abs(lum - borderStats.median) >= diffThreshold }
+            if (diffCandidate != null) return diffCandidate
         }
 
-        // Final fallback: high-gradient edge hull (handles faint paper on near-white background).
-        val edgeMask = sobelEdgeMask(smooth, width, height)
-        val edgeQuad = extractExtremeQuadFromMask(edgeMask, width, height)
-        return if (edgeQuad != null && isValidConvexQuad(edgeQuad)) edgeQuad else null
+        // No blind full-frame Sobel fallback: return null when confidence is low so UI
+        // never falsely claims "Document detected" over desks, shadows, or clutter.
+        return null
     }
 
-    private fun extractLargestQuad(mask: BooleanArray, width: Int, height: Int): DocumentQuad? {
+    private inline fun runMaskCandidate(
+        smooth: IntArray,
+        width: Int,
+        height: Int,
+        gradMag: IntArray,
+        predicate: (Int) -> Boolean,
+    ): DocumentQuad? {
+        val rawMask = BooleanArray(smooth.size)
+        var fgCount = 0
+        for (i in smooth.indices) {
+            if (predicate(smooth[i])) {
+                rawMask[i] = true
+                fgCount++
+            }
+        }
+        val fraction = fgCount.toFloat() / smooth.size.toFloat()
+        if (fraction !in 0.12f..0.90f) return null
+
+        // Morphological open (remove isolated noise specks) then close (bridge small dark text/shadow gaps).
+        val cleaned = morphClose(morphOpen(rawMask, width, height), width, height)
+        val candidate = extractBestComponentQuad(cleaned, width, height) ?: return null
+        if (!isValidDocumentQuad(candidate.quad, candidate.componentAreaFraction)) return null
+
+        // Confirm the detected rectangle actually lies along real luminance edges.
+        if (!hasStrongEdgeAlignment(candidate.quad, gradMag, width, height)) return null
+
+        // Reject giant border-hugging rectangles that span nearly the whole frame with almost no margin.
+        if (isMostlyFrameBorder(candidate.quad) && candidate.componentAreaFraction > 0.86f) return null
+
+        return candidate.quad
+    }
+
+    private data class ComponentQuad(val quad: DocumentQuad, val componentAreaFraction: Float)
+
+    private fun extractBestComponentQuad(mask: BooleanArray, width: Int, height: Int): ComponentQuad? {
         val total = width * height
         val visited = BooleanArray(total)
         val queue = IntArray(total)
+        val maxX = (width - 1).coerceAtLeast(1).toFloat()
+        val maxY = (height - 1).coerceAtLeast(1).toFloat()
 
-        var bestLabelSize = 0
-        var bestTLX = 0
-        var bestTLY = 0
-        var bestTRX = 0
-        var bestTRY = 0
-        var bestBRX = 0
-        var bestBRY = 0
-        var bestBLX = 0
-        var bestBLY = 0
+        var bestScore = -1f
+        var bestResult: ComponentQuad? = null
 
         for (start in 0 until total) {
             if (!mask[start] || visited[start]) continue
@@ -174,14 +252,16 @@ object DocumentEdgeDetector {
             var trx = 0; var try_ = 0
             var brx = 0; var bry = 0
             var blx = 0; var bly = 0
+            var borderHits = 0
 
             while (head < tail) {
                 val idx = queue[head++]
                 val x = idx % width
                 val y = idx / width
+                if (x == 0 || y == 0 || x == width - 1 || y == height - 1) borderHits++
+
                 val sum = x + y
                 val diff = x - y
-
                 if (sum < minSum) { minSum = sum; tlx = x; tly = y }
                 if (diff > maxDiff) { maxDiff = diff; trx = x; try_ = y }
                 if (sum > maxSum) { maxSum = sum; brx = x; bry = y }
@@ -205,63 +285,206 @@ object DocumentEdgeDetector {
                 }
             }
 
-            if (tail > bestLabelSize) {
-                bestLabelSize = tail
-                bestTLX = tlx; bestTLY = tly
-                bestTRX = trx; bestTRY = try_
-                bestBRX = brx; bestBRY = bry
-                bestBLX = blx; bestBLY = bly
+            val areaFrac = tail.toFloat() / total.toFloat()
+            if (areaFrac < MIN_AREA_FRACTION * 0.72f) continue
+
+            val quad = orderCorners(
+                listOf(
+                    NormalizedPoint(tlx / maxX, tly / maxY),
+                    NormalizedPoint(trx / maxX, try_ / maxY),
+                    NormalizedPoint(brx / maxX, bry / maxY),
+                    NormalizedPoint(blx / maxX, bly / maxY),
+                ),
+            )
+            if (!isValidConvexQuad(quad)) continue
+
+            val quadArea = abs(polygonArea(quad.asList())).coerceAtLeast(0.001f)
+            // Rectangularity: real paper sheets fill almost their entire bounding quad (0.72..1.0),
+            // whereas irregular clutter/shadows/L-shapes have low fill ratio.
+            val fillRatio = (areaFrac / quadArea).coerceIn(0f, 1.2f)
+            if (fillRatio < 0.70f) continue
+
+            // Penalize components bleeding heavily along the outer frame border (background regions).
+            val borderFrac = borderHits.toFloat() / (2f * (width + height)).coerceAtLeast(1f)
+            if (borderFrac > 0.65f) continue
+
+            val score = areaFrac * fillRatio * (1f - borderFrac * 0.5f)
+            if (score > bestScore) {
+                bestScore = score
+                bestResult = ComponentQuad(quad, areaFrac)
             }
         }
-
-        if (bestLabelSize < total * MIN_AREA_FRACTION) return null
-        val maxX = (width - 1).coerceAtLeast(1).toFloat()
-        val maxY = (height - 1).coerceAtLeast(1).toFloat()
-        return orderCorners(
-            listOf(
-                NormalizedPoint(bestTLX / maxX, bestTLY / maxY),
-                NormalizedPoint(bestTRX / maxX, bestTRY / maxY),
-                NormalizedPoint(bestBRX / maxX, bestBRY / maxY),
-                NormalizedPoint(bestBLX / maxX, bestBLY / maxY),
-            ),
-        )
+        return bestResult
     }
 
-    private fun extractExtremeQuadFromMask(mask: BooleanArray, width: Int, height: Int): DocumentQuad? {
-        var count = 0
-        var minSum = Int.MAX_VALUE
-        var maxSum = Int.MIN_VALUE
-        var minDiff = Int.MAX_VALUE
-        var maxDiff = Int.MIN_VALUE
-        var tlx = 0; var tly = 0
-        var trx = 0; var try_ = 0
-        var brx = 0; var bry = 0
-        var blx = 0; var bly = 0
+    private fun isValidDocumentQuad(quad: DocumentQuad, componentAreaFraction: Float): Boolean {
+        if (!isValidConvexQuad(quad)) return false
+        val pts = quad.asList()
+        val quadArea = abs(polygonArea(pts))
+        if (quadArea !in MIN_AREA_FRACTION..MAX_AREA_FRACTION) return false
+        if (componentAreaFraction / quadArea < 0.70f) return false
 
-        for (y in 1 until height - 1) {
-            val row = y * width
-            for (x in 1 until width - 1) {
-                if (!mask[row + x]) continue
-                count++
-                val sum = x + y
-                val diff = x - y
-                if (sum < minSum) { minSum = sum; tlx = x; tly = y }
-                if (diff > maxDiff) { maxDiff = diff; trx = x; try_ = y }
-                if (sum > maxSum) { maxSum = sum; brx = x; bry = y }
-                if (diff < minDiff) { minDiff = diff; blx = x; bly = y }
+        // Reject sharp sliver/diamond shapes: all 4 interior corners must be roughly rectangular.
+        for (i in 0..3) {
+            val prev = pts[(i + 3) % 4]
+            val curr = pts[i]
+            val next = pts[(i + 1) % 4]
+            val angleDeg = interiorAngleDegrees(prev, curr, next)
+            if (angleDeg < MIN_INTERIOR_ANGLE_DEG || angleDeg > MAX_INTERIOR_ANGLE_DEG) {
+                return false
             }
         }
-        if (count < (width + height) * 1.2f) return null
-        val maxX = (width - 1).coerceAtLeast(1).toFloat()
-        val maxY = (height - 1).coerceAtLeast(1).toFloat()
-        return orderCorners(
-            listOf(
-                NormalizedPoint(tlx / maxX, tly / maxY),
-                NormalizedPoint(trx / maxX, try_ / maxY),
-                NormalizedPoint(brx / maxX, bry / maxY),
-                NormalizedPoint(blx / maxX, bly / maxY),
-            ),
-        )
+
+        // Aspect ratio sanity check (avoid ultra-thin strips/shadows).
+        val topW = hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+        val botW = hypot(pts[2].x - pts[3].x, pts[2].y - pts[3].y)
+        val leftH = hypot(pts[3].x - pts[0].x, pts[3].y - pts[0].y)
+        val rightH = hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y)
+        val avgW = (topW + botW) * 0.5f
+        val avgH = (leftH + rightH) * 0.5f
+        val aspect = max(avgW, avgH) / min(avgW, avgH).coerceAtLeast(0.01f)
+        if (aspect > 3.2f) return false
+
+        return true
+    }
+
+    private fun interiorAngleDegrees(
+        a: NormalizedPoint,
+        vertex: NormalizedPoint,
+        c: NormalizedPoint,
+    ): Double {
+        val v1x = (a.x - vertex.x).toDouble()
+        val v1y = (a.y - vertex.y).toDouble()
+        val v2x = (c.x - vertex.x).toDouble()
+        val v2y = (c.y - vertex.y).toDouble()
+        val mag = hypot(v1x, v1y) * hypot(v2x, v2y)
+        if (mag <= 1e-6) return 0.0
+        val cosTheta = ((v1x * v2x + v1y * v2y) / mag).coerceIn(-1.0, 1.0)
+        return Math.toDegrees(acos(cosTheta))
+    }
+
+    private fun isMostlyFrameBorder(quad: DocumentQuad): Boolean {
+        val margin = 0.025f
+        var touching = 0
+        for (p in quad.asList()) {
+            if (p.x <= margin || p.x >= 1f - margin || p.y <= margin || p.y >= 1f - margin) {
+                touching++
+            }
+        }
+        return touching >= 3
+    }
+
+    /**
+     * Samples the luminance gradient magnitude along each of the 4 quad edges
+     * (within a ±2px band) to confirm real paper borders exist rather than shadows/noise.
+     */
+    private fun hasStrongEdgeAlignment(
+        quad: DocumentQuad,
+        gradMag: IntArray,
+        w: Int,
+        h: Int,
+    ): Boolean {
+        val pts = quad.asList()
+        var supportedSides = 0
+        var totalMeanGrad = 0f
+
+        for (s in 0..3) {
+            val a = pts[s]
+            val b = pts[(s + 1) % 4]
+            val samples = 18
+            var strongCount = 0
+            var sideSum = 0f
+            for (k in 1 until samples) {
+                val t = k.toFloat() / samples.toFloat()
+                val px = ((a.x + (b.x - a.x) * t) * (w - 1)).roundToInt().coerceIn(0, w - 1)
+                val py = ((a.y + (b.y - a.y) * t) * (h - 1)).roundToInt().coerceIn(0, h - 1)
+                var localMax = 0
+                for (dy in -2..2) {
+                    val yy = (py + dy).coerceIn(0, h - 1)
+                    val row = yy * w
+                    for (dx in -2..2) {
+                        val xx = (px + dx).coerceIn(0, w - 1)
+                        val g = gradMag[row + xx]
+                        if (g > localMax) localMax = g
+                    }
+                }
+                sideSum += localMax
+                if (localMax >= 24) strongCount++
+            }
+            val avg = sideSum / (samples - 1).toFloat()
+            totalMeanGrad += avg
+            val supportRatio = strongCount.toFloat() / (samples - 1).toFloat()
+            if (supportRatio >= MIN_EDGE_SUPPORT_RATIO) supportedSides++
+        }
+
+        val overallMean = totalMeanGrad / 4f
+        return supportedSides >= 3 && overallMean >= MIN_MEAN_EDGE_GRADIENT
+    }
+
+    private fun computeGradientMagnitude(src: IntArray, w: Int, h: Int): IntArray {
+        val mag = IntArray(w * h)
+        for (y in 1 until h - 1) {
+            for (x in 1 until w - 1) {
+                val gx = -src[(y - 1) * w + (x - 1)] + src[(y - 1) * w + (x + 1)] -
+                    2 * src[y * w + (x - 1)] + 2 * src[y * w + (x + 1)] -
+                    src[(y + 1) * w + (x - 1)] + src[(y + 1) * w + (x + 1)]
+                val gy = -src[(y - 1) * w + (x - 1)] - 2 * src[(y - 1) * w + x] - src[(y - 1) * w + (x + 1)] +
+                    src[(y + 1) * w + (x - 1)] + 2 * src[(y + 1) * w + x] + src[(y + 1) * w + (x + 1)]
+                // Normalize Sobel output to ~0..255 scale
+                mag[y * w + x] = (abs(gx) + abs(gy)) / 4
+            }
+        }
+        return mag
+    }
+
+    private fun morphOpen(src: BooleanArray, w: Int, h: Int): BooleanArray =
+        dilate3x3(erode3x3(src, w, h), w, h)
+
+    private fun morphClose(src: BooleanArray, w: Int, h: Int): BooleanArray =
+        erode3x3(dilate3x3(src, w, h), w, h)
+
+    private fun erode3x3(src: BooleanArray, w: Int, h: Int): BooleanArray {
+        val dst = BooleanArray(w * h)
+        for (y in 1 until h - 1) {
+            for (x in 1 until w - 1) {
+                var all = true
+                outer@ for (dy in -1..1) {
+                    val row = (y + dy) * w
+                    for (dx in -1..1) {
+                        if (!src[row + x + dx]) {
+                            all = false
+                            break@outer
+                        }
+                    }
+                }
+                dst[y * w + x] = all
+            }
+        }
+        return dst
+    }
+
+    private fun dilate3x3(src: BooleanArray, w: Int, h: Int): BooleanArray {
+        val dst = BooleanArray(w * h)
+        for (y in 0 until h) {
+            val y0 = (y - 1).coerceAtLeast(0)
+            val y1 = (y + 1).coerceAtMost(h - 1)
+            for (x in 0 until w) {
+                val x0 = (x - 1).coerceAtLeast(0)
+                val x1 = (x + 1).coerceAtMost(w - 1)
+                var any = false
+                outer@ for (yy in y0..y1) {
+                    val row = yy * w
+                    for (xx in x0..x1) {
+                        if (src[row + xx]) {
+                            any = true
+                            break@outer
+                        }
+                    }
+                }
+                dst[y * w + x] = any
+            }
+        }
+        return dst
     }
 
     private fun boxBlur3x3(src: IntArray, w: Int, h: Int): IntArray {
@@ -287,30 +510,14 @@ object DocumentEdgeDetector {
         return dst
     }
 
-    private fun sobelEdgeMask(src: IntArray, w: Int, h: Int): BooleanArray {
-        val mag = IntArray(w * h)
-        var sum = 0L
-        var count = 0
-        for (y in 1 until h - 1) {
-            for (x in 1 until w - 1) {
-                val gx = -src[(y - 1) * w + (x - 1)] + src[(y - 1) * w + (x + 1)] -
-                    2 * src[y * w + (x - 1)] + 2 * src[y * w + (x + 1)] -
-                    src[(y + 1) * w + (x - 1)] + src[(y + 1) * w + (x + 1)]
-                val gy = -src[(y - 1) * w + (x - 1)] - 2 * src[(y - 1) * w + x] - src[(y - 1) * w + (x + 1)] +
-                    src[(y + 1) * w + (x - 1)] + 2 * src[(y + 1) * w + x] + src[(y + 1) * w + (x + 1)]
-                val m = abs(gx) + abs(gy)
-                mag[y * w + x] = m
-                sum += m
-                count++
-            }
+    private fun computeGlobalRange(luma: IntArray): Int {
+        var minV = 255
+        var maxV = 0
+        for (v in luma) {
+            if (v < minV) minV = v
+            if (v > maxV) maxV = v
         }
-        val avg = if (count > 0) (sum / count).toInt() else 0
-        val thresh = max(90, avg * 3)
-        val mask = BooleanArray(w * h)
-        for (i in mag.indices) {
-            if (mag[i] >= thresh) mask[i] = true
-        }
-        return mask
+        return maxV - minV
     }
 
     private data class BorderStats(val median: Int, val mad: Float)
@@ -383,7 +590,6 @@ object DocumentEdgeDetector {
      */
     fun isValidConvexQuad(quad: DocumentQuad): Boolean {
         val pts = quad.asList()
-        // Check clockwise cross-products (y increases downward)
         for (i in 0..3) {
             val a = pts[i]
             val b = pts[(i + 1) % 4]
@@ -391,13 +597,11 @@ object DocumentEdgeDetector {
             val cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
             if (cross <= 0.0005f) return false
         }
-        // Check side lengths
         for (i in 0..3) {
             val a = pts[i]
             val b = pts[(i + 1) % 4]
             if (hypot(b.x - a.x, b.y - a.y) < MIN_SIDE_FRACTION) return false
         }
-        // Shoelace area
         val area = abs(polygonArea(pts))
         return area in MIN_AREA_FRACTION..MAX_AREA_FRACTION
     }
@@ -410,5 +614,87 @@ object DocumentEdgeDetector {
             sum += a.x * b.y - b.x * a.y
         }
         return sum * 0.5f
+    }
+}
+
+/**
+ * Temporal stabilizer for live camera document detection.
+ * Prevents corner flickering using exponential moving average smoothing and hysteresis
+ * (requires [confirmFrames] consecutive detections to show, holds briefly across [holdMissFrames]).
+ */
+class DocumentQuadSmoother(
+    private val alpha: Float = 0.35f,
+    private val confirmFrames: Int = 2,
+    private val holdMissFrames: Int = 3,
+    private val snapJumpThreshold: Float = 0.18f,
+) {
+    private var smoothed: DocumentQuad? = null
+    private var pending: DocumentQuad? = null
+    private var hitStreak = 0
+    private var missStreak = 0
+
+    fun update(detected: DocumentQuad?): DocumentQuad? {
+        if (detected == null) {
+            missStreak++
+            if (missStreak >= holdMissFrames) {
+                smoothed = null
+                pending = null
+                hitStreak = 0
+            }
+            return smoothed
+        }
+
+        missStreak = 0
+        val current = smoothed
+        if (current == null) {
+            val prevPending = pending
+            pending = detected
+            hitStreak = if (prevPending != null && averageCornerShift(prevPending, detected) < snapJumpThreshold) {
+                hitStreak + 1
+            } else {
+                1
+            }
+            if (hitStreak >= confirmFrames) {
+                smoothed = detected
+                pending = null
+            }
+            return smoothed
+        }
+
+        val shift = averageCornerShift(current, detected)
+        smoothed = if (shift > snapJumpThreshold) {
+            // Camera moved sharply to a new document — snap cleanly instead of lagging behind.
+            detected
+        } else {
+            DocumentQuad(
+                topLeft = lerp(current.topLeft, detected.topLeft, alpha),
+                topRight = lerp(current.topRight, detected.topRight, alpha),
+                bottomRight = lerp(current.bottomRight, detected.bottomRight, alpha),
+                bottomLeft = lerp(current.bottomLeft, detected.bottomLeft, alpha),
+            )
+        }
+        return smoothed
+    }
+
+    fun reset() {
+        smoothed = null
+        pending = null
+        hitStreak = 0
+        missStreak = 0
+    }
+
+    private fun lerp(a: NormalizedPoint, b: NormalizedPoint, t: Float) = NormalizedPoint(
+        x = a.x + (b.x - a.x) * t,
+        y = a.y + (b.y - a.y) * t,
+    )
+
+    private fun averageCornerShift(a: DocumentQuad, b: DocumentQuad): Float {
+        val pa = a.asList()
+        val pb = b.asList()
+        var sum = 0f
+        for (i in 0..3) {
+            sum += hypot(pa[i].x - pb[i].x, pa[i].y - pb[i].y)
+        }
+        return sum * 0.25f
     }
 }

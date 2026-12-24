@@ -99,9 +99,27 @@ enum class ExportQuality(
     val losslessBw: Boolean,
     val description: String,
 ) {
-    HIGH_QUALITY("High Quality", 4200, 95, true, "Sharpest text & full detail (recommended)"),
-    STANDARD("Standard", 2600, 90, false, "Great clarity with moderate size"),
-    COMPACT("Smaller File", 1600, 74, false, "Compact file for quick sharing"),
+    HIGH_QUALITY("High Quality", 4800, 97, true, "Sharpest text & full native detail (recommended)"),
+    STANDARD("Standard", 2800, 92, false, "Great clarity with moderate size"),
+    COMPACT("Smaller File", 1800, 76, false, "Compact file for quick sharing"),
+}
+
+enum class WatermarkStyle(val label: String) {
+    SIMPLE_TEXT("Simple Text"),
+    DIAGONAL("Diagonal"),
+    TILED("Tiled"),
+    CENTER("Center"),
+    CORNER("Corner"),
+    CUSTOM("Custom"),
+}
+
+enum class WatermarkFontStyle(val label: String) {
+    HELVETICA("Helvetica"),
+    HELVETICA_BOLD("Bold"),
+    HELVETICA_OBLIQUE("Italic"),
+    TIMES_ROMAN("Serif"),
+    TIMES_BOLD("Serif Bold"),
+    COURIER_BOLD("Mono"),
 }
 
 enum class WatermarkPosition(val label: String) {
@@ -122,7 +140,21 @@ data class WatermarkConfig(
     val position: WatermarkPosition = WatermarkPosition.CENTER,
     /** Zero-based page indices to watermark, or null to apply to all pages. */
     val targetPages: Set<Int>? = null,
-)
+    val style: WatermarkStyle? = null,
+    val fontStyle: WatermarkFontStyle = WatermarkFontStyle.HELVETICA_BOLD,
+    /** Normalized custom anchor (0..1 from top-left) used when style == CUSTOM. */
+    val customXNorm: Float = 0.5f,
+    val customYNorm: Float = 0.5f,
+    /** Normalized spacing fraction between tiled watermark repetitions (0.18..0.55). */
+    val tileSpacingNorm: Float = 0.34f,
+) {
+    val effectiveStyle: WatermarkStyle
+        get() = style ?: when (position) {
+            WatermarkPosition.TILED -> WatermarkStyle.TILED
+            WatermarkPosition.CENTER -> WatermarkStyle.CENTER
+            else -> WatermarkStyle.CORNER
+        }
+}
 
 data class ManagedPdfPage(
     val id: Long,

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
@@ -34,6 +36,8 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Merge
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -105,10 +109,13 @@ fun HomeScreen(
         it.displayName.contains(searchQuery.trim(), ignoreCase = true)
     }.take(5)
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
     ) {
         // Bold crimson header with rounded bottom corners matching PaperX reference
         Surface(
@@ -156,7 +163,7 @@ fun HomeScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (searchQuery.isNotBlank()) {
@@ -183,14 +190,13 @@ fun HomeScreen(
                         title = "Scan to PDF",
                         icon = Icons.Rounded.DocumentScanner,
                         backgroundColor = if (isDark) TileCyanBgDark else TileCyanBg,
-                        iconTint = PaperXRed,
+                        iconTint = TileCyanIcon,
                         onClick = onScan,
                         height = 76.dp,
                         iconSize = 28.dp,
                         verticalPadding = 6.dp,
                         labelGap = 4.dp,
                         cornerRadius = 14.dp,
-                        border = androidx.compose.foundation.BorderStroke(1.5.dp, PaperXRed.copy(alpha = 0.7f)),
                         tag = "tool_scan_to_pdf",
                         modifier = Modifier.weight(1f),
                     )
@@ -437,6 +443,30 @@ fun HomeScreen(
             }
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
+        }
+    }
+
+        // Bottom-left floating circular camera button for instant document scanning
+        FloatingActionButton(
+            onClick = onScan,
+            shape = CircleShape,
+            containerColor = PaperXRed,
+            contentColor = PaperXWhite,
+            elevation = FloatingActionButtonDefaults.elevation(
+                defaultElevation = 6.dp,
+                pressedElevation = 10.dp,
+            ),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 16.dp, bottom = 16.dp)
+                .size(56.dp)
+                .testTag("home_camera_fab"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CameraAlt,
+                contentDescription = "Scan document with camera",
+                modifier = Modifier.size(26.dp),
+            )
         }
     }
 }

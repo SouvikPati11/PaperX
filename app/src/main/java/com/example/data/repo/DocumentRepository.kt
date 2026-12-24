@@ -160,6 +160,18 @@ class DocumentRepository(
             }
         }
 
+    suspend fun refreshDocumentFile(doc: PdfDocumentEntity): PdfDocumentEntity = withContext(Dispatchers.IO) {
+        val file = File(doc.filePath)
+        val meta = PdfBoxProcessor.inspect(file)
+        val updated = doc.copy(
+            sizeBytes = file.length(),
+            pageCount = meta.pageCount,
+            isPasswordProtected = meta.isPasswordProtected,
+        )
+        documentDao.update(updated)
+        updated
+    }
+
     suspend fun delete(doc: PdfDocumentEntity) = withContext(Dispatchers.IO) {
         runCatching { File(doc.filePath).delete() }
         documentDao.delete(doc)
